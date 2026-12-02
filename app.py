@@ -1,5 +1,5 @@
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
 import sqlite3
@@ -507,6 +507,14 @@ def get_purchase_status(purchased_at):
 def format_rupiah(value):
     """Ubah angka menjadi teks rupiah, misalnya 1500000 -> Rp1.500.000."""
     return f"Rp{round(value):,}".replace(",", ".")
+
+
+def format_period_change(current_value, previous_value):
+    """Bandingkan nilai periode berjalan dengan periode sebelumnya."""
+    if previous_value == 0:
+        return "Baru" if current_value > 0 else "0,0%"
+    change = (current_value - previous_value) / previous_value * 100
+    return f"{change:+.1f}%"
 
 
 def get_stock_status(stock_value):
@@ -1689,13 +1697,34 @@ def main():
     sales_chart = get_report_by_month(dashboard_where, [])
     dashboard_col1, dashboard_col2, dashboard_col3, dashboard_col4 = st.columns(4)
     stok_bbm = df_products[df_products["category"] != "Add on"]
-    total_stok = int(stok_bbm["stock"].sum())
 
-    current_month = date.today().strftime("%Y-%m")
-    month_where = "WHERE strftime('%Y-%m', sales.sale_date) = ?"
-    month_summary = get_summary(month_where, [current_month])
-    month_profit = get_dashboard_profit(month_where, [current_month])
-    omzet_bulan_ini = int(month_summary["omzet"] or 0)
+    today = date.today()
+    current_period_start = today.replace(day=1)
+    previous_period_end = current_period_start - timedelta(days=1)
+    previous_period_start = previous_period_end.replace(day=1)
+    previous_period_end = previous_period_start.replace(
+        day=min(today.day, previous_period_end.day)
+    )
+    current_period_where = "WHERE sales.sale_date BETWEEN ? AND ?"
+    current_period_params = [
+        current_period_start.isoformat(),
+        today.isoformat(),
+    ]
+    previous_period_params = [
+        previous_period_start.isoformat(),
+        previous_period_end.isoformat(),
+    ]
+    month_summary = get_summary(current_period_where, current_period_params)
+    previous_month_summary = get_summary(
+        current_period_where, previous_period_params
+    )
+    month_profit = get_dashboard_profit(
+        current_period_where, current_period_params
+    )
+    previous_month_profit = get_dashboard_profit(
+        current_period_where, previous_period_params
+    )
+    stok_menipis = stok_bbm[stok_bbm["stock"] <= 100].sort_values("stock")
 
     today_str = date.today().isoformat()
     today_summary = run_query(
@@ -1711,27 +1740,59 @@ def main():
     )
     omzet_hari_ini = int(today_summary.iloc[0]["omzet_hari_ini"] or 0)
 
-    dashboard_col1.metric("Total stok tersedia", f"{total_stok:,} liter")
-    dashboard_col2.metric(
-        "Total transaksi penjualan bulan ini",
-        int(month_summary["jumlah_transaksi"]),
+    st.caption(
+        f"Perbandingan bulan berjalan ({current_period_start:%d/%m}–{today:%d/%m}) "
+        f"dengan periode yang sama bulan lalu "
+        f"({previous_period_start:%d/%m}–{previous_period_end:%d/%m})."
     )
-    dashboard_col3.metric(
-        "Total pendapatan bulan ini",
+    dashboard_col1.metric(
+        "Omzet bulan ini",
         format_rupiah(month_summary["omzet"]),
+        delta=format_period_change(
+            month_summary["omzet"], previous_month_summary["omzet"]
+        ),
     )
-    if int(month_profit["transaksi_tanpa_modal"] or 0) == 0:
-        dashboard_col4.metric(
-            "Estimasi keuntungan bulan ini",
+    if (
+        int(month_profit["transaksi_tanpa_modal"] or 0) == 0
+        and int(previous_month_profit["transaksi_tanpa_modal"] or 0) == 0
+    ):
+        dashboard_col2.metric(
+            "Estimasi laba kotor bulan ini",
             format_rupiah(month_profit["estimasi_keuntungan"]),
+            delta=format_period_change(
+                month_profit["estimasi_keuntungan"],
+                previous_month_profit["estimasi_keuntungan"],
+            ),
         )
     else:
-        dashboard_col4.metric("Estimasi keuntungan bulan ini", "Belum lengkap")
+        dashboard_col2.metric("Estimasi laba kotor bulan ini", "Belum lengkap")
         st.info(
-            f"{int(month_profit['transaksi_tanpa_modal'])} transaksi "
-            "belum memiliki data modal, sehingga estimasi keuntungan bulan ini belum lengkap. "
+            "Data modal untuk salah satu periode belum lengkap, sehingga "
+            "perbandingan estimasi laba kotor tidak dapat ditampilkan. "
             "Atur harga modal produk di sidebar."
         )
+    dashboard_col3.metric(
+        "Volume terjual bulan ini",
+        f"{int(month_summary['unit_terjual'] or 0):,} liter",
+        delta=format_period_change(
+            month_summary["unit_terjual"], previous_month_summary["unit_terjual"]
+        ),
+    )
+    produk_menipis = ", ".join(
+        f"{produk['name']} ({int(produk['stock']):,} L)"
+        for _, produk in stok_menipis.iterrows()
+    )
+    dashboard_col4.metric(
+        "Produk perlu restok (≤100 L)",
+        f"{len(stok_menipis)} produk",
+        delta=(
+            f"{int((stok_menipis['stock'] <= 0).sum())} habis"
+            if not stok_menipis.empty and (stok_menipis["stock"] <= 0).any()
+            else None
+        ),
+        delta_color="inverse",
+        help=produk_menipis or "Semua produk BBM memiliki stok di atas 100 liter.",
+    )
 
     st.subheader("Kinerja hari ini")
     kpi_col1, kpi_col2 = st.columns(2)
