@@ -1,91 +1,62 @@
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from html import escape
-from pathlib import Path
-import sqlite3
+import hmac
+import os
 
 import pandas as pd
 import streamlit as st
 
-DB_PATH = Path(__file__).with_name("penjualan_bbm.db")
-SEED_PRODUCTS = [
-    ("Pertamax", "Bahan Bakar Premium", 16000),
-    ("Pertalite", "Bahan Bakar Subsidi", 10000),
-    ("Dexlite", "Bahan Bakar Premium", 24000),
-    ("Bio Solar", "Bahan Bakar Subsidi", 7000),
-    ("Pertamina Dex", "Bahan Bakar Premium", 26000),
-]
-# (tanggal, nama produk, harga per liter saat transaksi, jumlah liter)
-SEED_SALES = [
-    ("2026-08-03", "Pertamax", 16000, 3),
-    ("2026-08-03", "Pertalite", 10000, 2),
-    ("2026-08-05", "Dexlite", 24000, 2),
-    ("2026-08-07", "Bio Solar", 7000, 4),
-    ("2026-08-10", "Pertamina Dex", 26000, 5),
-    ("2026-08-14", "Pertamax", 16000, 5),
-    ("2026-08-17", "Pertalite", 10000, 6),
-    ("2026-08-17", "Dexlite", 24000, 6),
-    ("2026-08-19", "Bio Solar", 7000, 3),
-    ("2026-08-21", "Pertamina Dex", 26000, 3),
-    ("2026-08-26", "Pertamax", 16000, 3),
-    ("2026-08-28", "Pertalite", 10000, 4),
-    ("2026-08-31", "Dexlite", 24000, 1),
-    ("2026-09-01", "Bio Solar", 7000, 4),
-    ("2026-09-02", "Pertamina Dex", 26000, 4),
-    ("2026-09-07", "Pertamax", 16000, 5),
-    ("2026-09-09", "Pertalite", 10000, 4),
-    ("2026-09-11", "Dexlite", 24000, 3),
-    ("2026-09-14", "Bio Solar", 7000, 6),
-    ("2026-09-16", "Pertamina Dex", 26000, 2),
-    ("2026-09-21", "Pertamax", 16000, 5),
-    ("2026-09-23", "Pertalite", 10000, 3),
-    ("2026-09-25", "Dexlite", 24000, 5),
-    ("2026-09-28", "Bio Solar", 7000, 2),
-    ("2026-09-30", "Pertamina Dex", 26000, 3),
-]
+from database import (
+    ACCOUNT_ROLES,
+    create_account,
+    create_initial_admin,
+    get_connection,
+    get_account,
+    has_admin_account,
+    initialize_accounts,
+    initialize_database,
+    list_accounts,
+    update_account,
+    verify_password,
+)
+
 JOIN_SQL = "FROM sales JOIN products ON products.id = sales.product_id"
-ALLOWED_USERNAMES = frozenset({"ryan", "wilis", "amel", "tasya"})
-REGISTRATION_CODE = "kelompok 4"
+ROLE_PAGES = {
+    "Admin": [
+        "Dashboard",
+        "Data Stok BBM",
+        "Transaksi Penjualan",
+        "Pengisian Ulang Stok",
+        "Laporan Penjualan dan Keuntungan",
+        "Kelola Produk",
+        "Kelola Akun",
+    ],
+    "Petugas": [
+        "Dashboard",
+        "Data Stok BBM",
+        "Transaksi Penjualan",
+        "Riwayat Pembelian Stok",
+    ],
+    "Owner": [
+        "Dashboard",
+        "Data Stok BBM",
+        "Riwayat Transaksi",
+        "Riwayat Pembelian Stok",
+        "Laporan Penjualan dan Keuntungan",
+    ],
+}
 
 
-def get_connection():
-    """Buka koneksi SQLite dan aktifkan pemeriksaan foreign key."""
-    connection = sqlite3.connect(DB_PATH)
-    connection.execute("PRAGMA foreign_keys = ON")
-    return connection
-
-
-def initialize_accounts():
-    """Buat tabel akun terdaftar jika belum tersedia."""
-    with closing(get_connection()) as connection:
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS accounts (username TEXT PRIMARY KEY)"
-        )
-        connection.commit()
-
-
-def username_is_allowed(username):
-    """Periksa username bawaan dan akun yang sudah terdaftar."""
-    if username in ALLOWED_USERNAMES:
-        return True
-
-    with closing(get_connection()) as connection:
-        return (
-            connection.execute(
-                "SELECT 1 FROM accounts WHERE username = ?", (username,)
-            ).fetchone()
-            is not None
-        )
-
-
-def create_account(username):
-    """Simpan akun baru; kembalikan False jika username sudah digunakan."""
-    with closing(get_connection()) as connection:
-        cursor = connection.execute(
-            "INSERT OR IGNORE INTO accounts (username) VALUES (?)", (username,)
-        )
-        connection.commit()
-        return cursor.rowcount == 1
+def get_initial_admin_setup_key():
+    """Ambil kunci setup awal dari environment atau Streamlit secrets."""
+    environment_key = os.environ.get("INITIAL_ADMIN_SETUP_KEY", "").strip()
+    if environment_key:
+        return environment_key
+    try:
+        return str(st.secrets["INITIAL_ADMIN_SETUP_KEY"]).strip()
+    except (KeyError, FileNotFoundError):
+        return ""
 
 
 def exit_login():
@@ -100,6 +71,7 @@ def logout_account():
     for key in [
         "dashboard_masuk",
         "username_login",
+        "role_login",
         "username_masuk",
         "tanggal_transaksi",
         "active_page",
@@ -112,37 +84,9 @@ def logout_account():
     st.session_state.dashboard_masuk = False
     st.session_state.username_login = ""
     st.session_state.active_page = "Dashboard"
-    for key in ["logged_in", "user"]:
+    for key in ["logged_in", "user", "page"]:
         if key in st.query_params:
             st.query_params.pop(key)
-
-
-def sync_login_from_query_params():
-    """Pulihkan sesi login dari URL agar refresh tidak otomatis logout."""
-    logged_in = str(st.query_params.get("logged_in", "")).lower() == "true"
-    username = str(st.query_params.get("user", "") or "")
-    if logged_in and username:
-        st.session_state.dashboard_masuk = True
-        st.session_state.username_login = username
-        return True
-    return False
-
-
-def sync_page_from_query_params():
-    """Pulihkan halaman aktif dari URL, tanpa menutup navigasi manual."""
-    page = str(st.query_params.get("page", "") or "")
-    valid_pages = {
-        "Dashboard",
-        "Data Stok BBM",
-        "Transaksi Penjualan",
-        "Pengisian Ulang Stok",
-        "Laporan Penjualan dan Keuntungan",
-    }
-    if page in valid_pages:
-        st.session_state.active_page = page
-    else:
-        st.session_state.setdefault("active_page", "Dashboard")
-    return st.session_state.get("active_page", "Dashboard")
 
 
 def plate_matches_date(plate_digits, selected_date):
@@ -150,126 +94,6 @@ def plate_matches_date(plate_digits, selected_date):
     if len(plate_digits) != 4 or not plate_digits.isdecimal():
         return False
     return int(plate_digits[-1]) % 2 == selected_date.day % 2
-
-
-def initialize_database():
-    """Buat tabel, isi katalog, dan isi transaksi simulasi jika masih kosong."""
-    with closing(get_connection()) as connection:
-        connection.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS products (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
-                category TEXT NOT NULL,
-                catalog_price INTEGER NOT NULL CHECK (catalog_price > 0),
-                stock INTEGER NOT NULL DEFAULT 50,
-                cost_price INTEGER
-            );
-
-            CREATE TABLE IF NOT EXISTS sales (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                sale_date TEXT NOT NULL,
-                product_id INTEGER NOT NULL,
-                unit_price INTEGER NOT NULL CHECK (unit_price > 0),
-                unit_cost INTEGER,
-                quantity INTEGER NOT NULL CHECK (quantity > 0),
-                total INTEGER NOT NULL CHECK (total = unit_price * quantity),
-                FOREIGN KEY (product_id) REFERENCES products(id)
-            );
-
-            CREATE TABLE IF NOT EXISTS stock_purchases (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                product_name TEXT NOT NULL,
-                price_per_liter INTEGER NOT NULL CHECK (price_per_liter > 0),
-                quantity_liter INTEGER NOT NULL CHECK (quantity_liter > 0),
-                total_price INTEGER NOT NULL CHECK (total_price > 0),
-                purchased_at TEXT NOT NULL
-            );
-            """
-        )
-        product_columns = {
-            row[1] for row in connection.execute("PRAGMA table_info(products)")
-        }
-        if "cost_price" not in product_columns:
-            connection.execute("ALTER TABLE products ADD COLUMN cost_price INTEGER")
-
-        sales_columns = {
-            row[1] for row in connection.execute("PRAGMA table_info(sales)")
-        }
-        if "unit_cost" not in sales_columns:
-            connection.execute("ALTER TABLE sales ADD COLUMN unit_cost INTEGER")
-
-        connection.execute(
-            "DELETE FROM sales WHERE product_id IN (SELECT id FROM products WHERE name = 'Nitrogen')"
-        )
-        connection.execute("DELETE FROM products WHERE name = 'Nitrogen'")
-
-        connection.executemany(
-            """
-            INSERT OR IGNORE INTO products (name, category, catalog_price, cost_price)
-            VALUES (?, ?, ?, ?)
-            """,
-            [(name, category, price, price - 4000) for name, category, price in SEED_PRODUCTS],
-        )
-        connection.execute(
-            "UPDATE products SET cost_price = catalog_price - 4000 WHERE cost_price IS NULL OR cost_price <= 0"
-        )
-
-        stock_purchase_count = connection.execute(
-            "SELECT COUNT(*) FROM stock_purchases"
-        ).fetchone()[0]
-        if stock_purchase_count == 0:
-            connection.executemany(
-                """
-                INSERT INTO stock_purchases
-                    (product_name, price_per_liter, quantity_liter, total_price, purchased_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                [
-                    ("Pertamax", 15000, 2000, 30000000, "2026-10-10T09:00:00"),
-                    ("Pertalite", 6000, 1500, 13500000, "2026-10-12T11:20:00"),
-                ],
-            )
-
-        sales_count = connection.execute("SELECT COUNT(*) FROM sales").fetchone()[0]
-        if sales_count == 0:
-            product_ids = dict(
-                connection.execute("SELECT name, id FROM products").fetchall()
-            )
-            product_costs = dict(
-                connection.execute("SELECT id, cost_price FROM products").fetchall()
-            )
-            connection.executemany(
-                """
-                INSERT INTO sales
-                    (sale_date, product_id, unit_price, unit_cost, quantity, total)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        sale_date,
-                        product_ids[name],
-                        price,
-                        product_costs[product_ids[name]],
-                        quantity,
-                        price * quantity,
-                    )
-                    for sale_date, name, price, quantity in SEED_SALES
-                ],
-            )
-        else:
-            connection.execute(
-                """
-                UPDATE sales
-                SET unit_cost = (
-                    SELECT products.cost_price
-                    FROM products
-                    WHERE products.id = sales.product_id
-                )
-                WHERE unit_cost IS NULL
-                """
-            )
-        connection.commit()
 
 
 def run_query(sql, params=()):
@@ -583,14 +407,20 @@ def show_report(table, file_stem, start_date, end_date):
 
 def main():
     st.set_page_config(page_title="Nusa Energy", layout="wide")
+    initialize_accounts()
     st.session_state.setdefault("dashboard_masuk", False)
     st.session_state.setdefault("username_login", "")
+    st.session_state.setdefault("role_login", "")
     st.session_state.setdefault("active_page", "Dashboard")
 
-    if not st.session_state.get("dashboard_masuk", False):
-        sync_login_from_query_params()
-    if "active_page" not in st.session_state:
-        sync_page_from_query_params()
+    if st.session_state.get("dashboard_masuk", False):
+        account = get_account(st.session_state.get("username_login", ""))
+        if account and account["password_hash"]:
+            st.session_state.role_login = account["role"]
+        else:
+            st.session_state.dashboard_masuk = False
+            st.session_state.username_login = ""
+            st.session_state.role_login = ""
 
     st.markdown(
         """
@@ -614,45 +444,47 @@ def main():
     )
 
     if not st.session_state.get("dashboard_masuk", False):
-        initialize_accounts()
+        if not has_admin_account():
+            st.title("Setup awal Nusa Energy")
+            st.caption(
+                "Buat akun Admin terlebih dahulu. Kunci setup hanya digunakan "
+                "satu kali dan tidak menggantikan kata sandi akun."
+            )
+            setup_key = get_initial_admin_setup_key()
+            if not setup_key:
+                st.error(
+                    "Setup belum dikonfigurasi. Tambahkan "
+                    "`INITIAL_ADMIN_SETUP_KEY` ke Streamlit secrets, lalu muat ulang."
+                )
+                return
 
-        if st.session_state.get("halaman_pendaftaran", False):
-            st.title("Daftar Akun")
-            st.caption("Isi formulir berikut untuk membuat akun baru.")
-            with st.form("form_pendaftaran"):
-                username_baru = st.text_input(
-                    "Nama username",
-                    placeholder="Masukkan username yang ingin digunakan",
+            with st.form("initial_admin_setup"):
+                admin_username = st.text_input("Username Admin", value="Admin")
+                entered_setup_key = st.text_input(
+                    "Kunci setup", type="password"
                 )
-                kode_perizinan = st.text_input(
-                    "Kode perizinan",
-                    type="password",
-                    help="Masukkan kode perizinan yang diberikan.",
+                admin_password = st.text_input(
+                    "Kata sandi Admin", type="password"
                 )
-                daftar_dikirim = st.form_submit_button(
-                    "Daftar akun", type="primary", use_container_width=True
+                confirm_admin_password = st.text_input(
+                    "Ulangi kata sandi Admin", type="password"
+                )
+                setup_submitted = st.form_submit_button(
+                    "Buat akun Admin", type="primary"
                 )
 
-            if daftar_dikirim:
-                username_baru = username_baru.strip().lower()
-                if not username_baru:
-                    st.error("Username wajib diisi.")
-                elif kode_perizinan.strip() != REGISTRATION_CODE:
-                    st.error("Kode perizinan salah. Akun tidak dibuat.")
-                elif username_is_allowed(username_baru):
-                    st.error("Username sudah terdaftar. Gunakan username lain.")
-                elif create_account(username_baru):
-                    st.session_state.halaman_pendaftaran = False
-                    st.session_state.username_masuk = username_baru
-                    st.session_state.login_denied = False
-                    st.session_state.registration_success = True
-                    st.rerun()
+            if setup_submitted:
+                if not hmac.compare_digest(entered_setup_key, setup_key):
+                    st.error("Kunci setup tidak sesuai.")
+                elif len(admin_password) < 8:
+                    st.error("Kata sandi harus memiliki minimal 8 karakter.")
+                elif admin_password != confirm_admin_password:
+                    st.error("Kata sandi dan konfirmasi tidak sama.")
+                elif not create_initial_admin(admin_username, admin_password):
+                    st.error("Akun Admin gagal dibuat. Periksa username yang digunakan.")
                 else:
-                    st.error("Username sudah terdaftar. Gunakan username lain.")
-
-            if st.button("Kembali ke halaman masuk"):
-                st.session_state.halaman_pendaftaran = False
-                st.rerun()
+                    st.success("Akun Admin berhasil dibuat. Silakan masuk.")
+                    st.rerun()
             return
 
         if st.session_state.get("keluar_dari_masuk", False):
@@ -747,11 +579,12 @@ def main():
         with button_column:
             username = st.text_input(
                 "Masukkan username",
-                placeholder="Contoh: ryan",
+                placeholder="Masukkan username akun",
                 key="username_masuk",
             )
-            if st.session_state.pop("registration_success", False):
-                st.success("Akun berhasil dibuat. Silakan masuk dengan username Anda.")
+            password = st.text_input(
+                "Kata sandi", type="password", key="password_masuk"
+            )
             if st.button(
                 "MASUK",
                 type="primary",
@@ -759,26 +592,28 @@ def main():
                 key="tombol_masuk_dashboard",
             ):
                 username_normalized = username.strip().lower()
-                if username_is_allowed(username_normalized):
+                account = get_account(username_normalized)
+                if account and verify_password(
+                    password, account["password_hash"]
+                ):
                     st.session_state.username_login = username_normalized
+                    st.session_state.role_login = account["role"]
                     st.session_state.tanggal_transaksi = date.today()
                     st.session_state.dashboard_masuk = True
-                    st.query_params["logged_in"] = "true"
-                    st.query_params["user"] = username_normalized
                     st.rerun()
                 else:
                     st.session_state.login_denied = True
-                    st.error("Username tidak diizinkan. Periksa kembali username Anda.")
+                    st.error("Username atau kata sandi tidak sesuai.")
             if st.session_state.get("login_denied", False):
-                daftar_column, keluar_column = st.columns(2)
-                if daftar_column.button("Daftar akun", use_container_width=True):
-                    st.session_state.halaman_pendaftaran = True
-                    st.session_state.login_denied = False
-                    st.rerun()
-                keluar_column.button(
+                st.button(
                     "Keluar", use_container_width=True, on_click=exit_login
                 )
         return
+
+    role = st.session_state.role_login
+    if role not in ROLE_PAGES:
+        logout_account()
+        st.rerun()
 
     initialize_database()
     st.markdown(
@@ -924,13 +759,7 @@ def main():
             """,
             unsafe_allow_html=True,
         )
-        menu_pages = [
-            "Dashboard",
-            "Data Stok BBM",
-            "Transaksi Penjualan",
-            "Pengisian Ulang Stok",
-            "Laporan Penjualan dan Keuntungan",
-        ]
+        menu_pages = ROLE_PAGES[role]
         pending_page = st.session_state.pop("pending_page", None)
         if pending_page in menu_pages:
             st.session_state["active_page"] = pending_page
@@ -938,6 +767,7 @@ def main():
         current_page = st.session_state.get("active_page", "Dashboard")
         if current_page not in menu_pages:
             current_page = "Dashboard"
+            st.session_state["active_page"] = current_page
         active_page = st.radio(
             "Navigasi",
             options=menu_pages,
@@ -947,7 +777,7 @@ def main():
         )
         st.query_params["page"] = active_page
 
-        if active_page == "Dashboard":
+        if active_page == "Dashboard" and role == "Admin":
             st.divider()
             st.subheader("🛒 Input Transaksi Baru")
             pilihan_produk = st.selectbox(
@@ -1076,35 +906,6 @@ def main():
                 st.success("Transaksi berhasil!")
                 st.rerun()
 
-            with st.expander("Atur harga modal produk"):
-                produk_modal = st.selectbox(
-                    "Produk untuk diatur modalnya",
-                    df_products["name"].tolist(),
-                    key="produk_modal",
-                )
-                info_modal = df_products[df_products["name"] == produk_modal].iloc[0]
-                modal_sekarang = (
-                    int(info_modal["cost_price"])
-                    if not pd.isna(info_modal["cost_price"])
-                    else 0
-                )
-                harga_modal_baru = st.number_input(
-                    "Harga modal per liter (Rp)",
-                    min_value=1,
-                    value=max(1, modal_sekarang),
-                    step=500,
-                    key=f"harga_modal_{produk_modal}",
-                )
-                if st.button("Simpan harga modal"):
-                    with closing(get_connection()) as connection:
-                        connection.execute(
-                            "UPDATE products SET cost_price = ? WHERE name = ?",
-                            (harga_modal_baru, produk_modal),
-                        )
-                        connection.commit()
-                    st.success(f"Harga modal {produk_modal} berhasil disimpan.")
-                    st.rerun()
-
             st.divider()
             st.header("Filter laporan")
             period = st.date_input(
@@ -1122,11 +923,72 @@ def main():
                 value=0,
                 step=25000,
             )
+        elif active_page == "Dashboard":
+            period = (first_date, last_date)
+            selected_categories = categories
+            min_revenue = 0
+
+    if role == "Petugas" and active_page == "Dashboard":
+        st.title("Dashboard Operasional")
+        stok_bbm = df_products[df_products["category"] != "Add on"]
+        today_summary = run_query(
+            """
+            SELECT
+                COALESCE(SUM(quantity), 0) AS liter_hari_ini,
+                COUNT(*) AS transaksi_hari_ini
+            FROM sales
+            WHERE sale_date = ?
+            """,
+            (date.today().isoformat(),),
+        ).iloc[0]
+        petugas_col1, petugas_col2, petugas_col3 = st.columns(3)
+        petugas_col1.metric(
+            "Penjualan hari ini",
+            f"{int(today_summary['liter_hari_ini'] or 0):,} liter",
+        )
+        petugas_col2.metric(
+            "Transaksi hari ini", int(today_summary["transaksi_hari_ini"])
+        )
+        petugas_col3.metric(
+            "Produk perlu restok",
+            int((stok_bbm["stock"] <= 100).sum()),
+        )
+        st.subheader("Status persediaan BBM")
+        st.dataframe(
+            stok_bbm[["name", "stock"]].rename(
+                columns={"name": "Produk", "stock": "Stok (liter)"}
+            ),
+            hide_index=True,
+            width="stretch",
+        )
+        recent_sales = run_query(
+            """
+            SELECT sales.sale_date AS tanggal, products.name AS produk,
+                   sales.quantity AS jumlah_liter
+            FROM sales JOIN products ON products.id = sales.product_id
+            ORDER BY sales.id DESC LIMIT 10
+            """
+        )
+        st.subheader("Transaksi terbaru")
+        st.dataframe(
+            recent_sales.rename(
+                columns={
+                    "tanggal": "Tanggal",
+                    "produk": "Produk",
+                    "jumlah_liter": "Jumlah liter",
+                }
+            ),
+            hide_index=True,
+            width="stretch",
+        )
+        st.stop()
 
     if active_page != "Dashboard":
         st.title(active_page)
         if active_page == "Data Stok BBM":
             stock_table = df_products.copy()
+            if role == "Petugas":
+                stock_table = stock_table.drop(columns=["cost_price"])
             stock_table["status"] = stock_table["stock"].apply(get_stock_status)
             stock_table["status_color"] = stock_table["stock"].apply(get_stock_status_color)
             stock_table = stock_table.rename(
@@ -1308,15 +1170,16 @@ def main():
                 st.divider()
                 st.subheader("Riwayat Pembelian")
 
-                with st.container():
-                    reset_confirm = st.checkbox("Saya ingin menghapus riwayat pembelian stok dan mulai dari awal.", value=False, key="reset_stock_history_confirm")
-                    if reset_confirm:
-                        if st.button("Reset riwayat pembelian stok", type="secondary", use_container_width=True):
-                            reset_stock_purchase_history()
-                            st.session_state.pop("show_struk", None)
-                            st.session_state.pop("struk_terakhir", None)
-                            st.success("Riwayat pembelian stok berhasil dihapus. Stok produk direset ke awal.")
-                            st.rerun()
+                if role == "Admin":
+                    with st.container():
+                        reset_confirm = st.checkbox("Saya ingin menghapus riwayat pembelian stok dan mulai dari awal.", value=False, key="reset_stock_history_confirm")
+                        if reset_confirm:
+                            if st.button("Reset riwayat pembelian stok", type="secondary", use_container_width=True):
+                                reset_stock_purchase_history()
+                                st.session_state.pop("show_struk", None)
+                                st.session_state.pop("struk_terakhir", None)
+                                st.success("Riwayat pembelian stok berhasil dihapus. Stok produk direset ke awal.")
+                                st.rerun()
 
                 history_df = get_stock_purchase_history(limit=None).copy()
                 if not history_df.empty:
@@ -1391,13 +1254,14 @@ def main():
                             hide_index=True,
                             width="stretch",
                         )
-                        st.download_button(
-                            "Unduh riwayat pembelian",
-                            data=to_csv_bytes(display_df),
-                            file_name="riwayat-pembelian-stok.csv",
-                            mime="text/csv",
-                            key="download_riwayat_pembelian_stok",
-                        )
+                        if role == "Admin":
+                            st.download_button(
+                                "Unduh riwayat pembelian",
+                                data=to_csv_bytes(display_df),
+                                file_name="riwayat-pembelian-stok.csv",
+                                mime="text/csv",
+                                key="download_riwayat_pembelian_stok",
+                            )
                     else:
                         st.info("Tidak ada riwayat yang sesuai dengan filter yang dipilih.")
                 else:
@@ -1419,10 +1283,11 @@ def main():
                 st.write(f"Tanggal transaksi: {tanggal_transaksi:%d/%m/%Y}")
                 st.write(f"Harga satuan: {format_rupiah(harga_transaksi)}")
                 st.write(f"Stok tersedia: {stok_sekarang:,} liter")
-                if pd.isna(produk_info["cost_price"]):
-                    st.warning("Harga modal produk belum diatur.")
-                else:
-                    st.write(f"Harga modal: {format_rupiah(int(produk_info['cost_price']))}")
+                if role != "Petugas":
+                    if pd.isna(produk_info["cost_price"]):
+                        st.warning("Harga modal produk belum diatur.")
+                    else:
+                        st.write(f"Harga modal: {format_rupiah(int(produk_info['cost_price']))}")
 
             with col_form_2:
                 quantity_key = "transaksi_page_jumlah"
@@ -1521,25 +1386,26 @@ def main():
 
             st.divider()
             st.subheader("Riwayat transaksi terakhir")
-            if st.button("Reset riwayat penjualan", key="reset_riwayat_penjualan", type="secondary"):
-                st.session_state["confirm_reset_penjualan"] = True
+            if role == "Admin":
+                if st.button("Reset riwayat penjualan", key="reset_riwayat_penjualan", type="secondary"):
+                    st.session_state["confirm_reset_penjualan"] = True
 
-            if st.session_state.get("confirm_reset_penjualan"):
-                st.warning("Yakin ingin menghapus semua riwayat penjualan? Stok produk akan kembali ke kondisi awal.")
-                col_reset_yes, col_reset_no = st.columns(2)
-                with col_reset_yes:
-                    if st.button("Ya, reset", key="confirm_reset_penjualan_yes", type="primary"):
-                        with closing(get_connection()) as connection:
-                            connection.execute("DELETE FROM sales")
-                            connection.execute("UPDATE products SET stock = 50")
-                            connection.commit()
-                        st.session_state.pop("confirm_reset_penjualan", None)
-                        st.success("Riwayat penjualan berhasil dihapus.")
-                        st.rerun()
-                with col_reset_no:
-                    if st.button("Batal", key="confirm_reset_penjualan_no", type="secondary"):
-                        st.session_state.pop("confirm_reset_penjualan", None)
-                        st.rerun()
+                if st.session_state.get("confirm_reset_penjualan"):
+                    st.warning("Yakin ingin menghapus semua riwayat penjualan? Stok produk akan kembali ke kondisi awal.")
+                    col_reset_yes, col_reset_no = st.columns(2)
+                    with col_reset_yes:
+                        if st.button("Ya, reset", key="confirm_reset_penjualan_yes", type="primary"):
+                            with closing(get_connection()) as connection:
+                                connection.execute("DELETE FROM sales")
+                                connection.execute("UPDATE products SET stock = 50")
+                                connection.commit()
+                            st.session_state.pop("confirm_reset_penjualan", None)
+                            st.success("Riwayat penjualan berhasil dihapus.")
+                            st.rerun()
+                    with col_reset_no:
+                        if st.button("Batal", key="confirm_reset_penjualan_no", type="secondary"):
+                            st.session_state.pop("confirm_reset_penjualan", None)
+                            st.rerun()
 
             recent_transactions = run_query(
                 """
@@ -1573,6 +1439,262 @@ def main():
                         "Jumlah Liter": st.column_config.NumberColumn("Jumlah Liter", format="%d"),
                     },
                 )
+        elif active_page == "Riwayat Transaksi":
+            st.subheader("Riwayat transaksi penjualan")
+            transaction_history = run_query(
+                """
+                SELECT
+                    sales.sale_date AS tanggal,
+                    products.name AS produk,
+                    sales.quantity AS jumlah_liter,
+                    sales.total AS total
+                FROM sales
+                JOIN products ON products.id = sales.product_id
+                ORDER BY sales.id DESC
+                """
+            )
+            st.dataframe(
+                transaction_history.rename(
+                    columns={
+                        "tanggal": "Tanggal",
+                        "produk": "Produk",
+                        "jumlah_liter": "Jumlah liter",
+                        "total": "Total",
+                    }
+                ),
+                hide_index=True,
+                width="stretch",
+            )
+        elif active_page == "Riwayat Pembelian Stok":
+            st.subheader("Riwayat pembelian stok")
+            purchase_history = get_stock_purchase_history(limit=None)
+            if purchase_history.empty:
+                st.info("Belum ada riwayat pembelian stok.")
+            else:
+                purchase_history = purchase_history.rename(
+                    columns={
+                        "jenis_bbm": "Jenis BBM",
+                        "harga_per_liter": "Harga/Liter",
+                        "jumlah_liter": "Jumlah Liter",
+                        "total_harga": "Total Harga",
+                        "tanggal_pembelian": "Tanggal Pembelian",
+                    }
+                )
+                st.dataframe(
+                    purchase_history,
+                    hide_index=True,
+                    width="stretch",
+                )
+        elif active_page == "Kelola Produk" and role == "Admin":
+            st.subheader("Kelola produk dan harga")
+            st.caption(
+                "Harga modal dan harga jual hanya dapat dikelola oleh Admin. "
+                "Stok berubah melalui transaksi penjualan atau pengisian ulang."
+            )
+            product_names = df_products["name"].tolist()
+            selected_product = st.selectbox(
+                "Produk yang akan diubah",
+                product_names,
+                key="admin_product_selection",
+            )
+            selected_product_info = df_products[
+                df_products["name"] == selected_product
+            ].iloc[0]
+            with st.form("edit_product_form"):
+                updated_name = st.text_input(
+                    "Nama produk", value=str(selected_product_info["name"])
+                )
+                updated_category = st.selectbox(
+                    "Kategori",
+                    categories,
+                    index=categories.index(selected_product_info["category"]),
+                )
+                updated_sale_price = st.number_input(
+                    "Harga jual per liter (Rp)",
+                    min_value=1,
+                    value=int(selected_product_info["catalog_price"]),
+                    step=500,
+                )
+                current_cost = (
+                    int(selected_product_info["cost_price"])
+                    if not pd.isna(selected_product_info["cost_price"])
+                    else 0
+                )
+                updated_cost_price = st.number_input(
+                    "Harga modal per liter (Rp)",
+                    min_value=1,
+                    value=max(current_cost, 1),
+                    step=500,
+                )
+                update_product_submitted = st.form_submit_button(
+                    "Simpan perubahan produk"
+                )
+            if update_product_submitted:
+                updated_name = updated_name.strip()
+                duplicate_name = any(
+                    name.lower() == updated_name.lower()
+                    and name != selected_product
+                    for name in product_names
+                )
+                if not updated_name:
+                    st.error("Nama produk wajib diisi.")
+                elif duplicate_name:
+                    st.error("Nama produk tersebut sudah digunakan.")
+                else:
+                    with closing(get_connection()) as connection:
+                        connection.execute(
+                            """
+                            UPDATE products
+                            SET name = ?, category = ?, catalog_price = ?, cost_price = ?
+                            WHERE name = ?
+                            """,
+                            (
+                                updated_name,
+                                updated_category,
+                                updated_sale_price,
+                                updated_cost_price,
+                                selected_product,
+                            ),
+                        )
+                        connection.commit()
+                    st.success("Data dan harga produk berhasil diperbarui.")
+                    st.rerun()
+
+            st.divider()
+            st.subheader("Tambah produk BBM")
+            with st.form("add_product_form"):
+                new_product_name = st.text_input("Nama produk baru")
+                new_product_category = st.selectbox(
+                    "Kategori produk baru", categories, key="new_product_category"
+                )
+                new_sale_price = st.number_input(
+                    "Harga jual per liter (Rp)",
+                    min_value=1,
+                    value=1,
+                    step=500,
+                    key="new_product_sale_price",
+                )
+                new_cost_price = st.number_input(
+                    "Harga modal per liter (Rp)",
+                    min_value=1,
+                    value=1,
+                    step=500,
+                    key="new_product_cost_price",
+                )
+                add_product_submitted = st.form_submit_button("Tambah produk")
+            if add_product_submitted:
+                new_product_name = new_product_name.strip()
+                if not new_product_name:
+                    st.error("Nama produk wajib diisi.")
+                elif any(
+                    name.lower() == new_product_name.lower()
+                    for name in product_names
+                ):
+                    st.error("Nama produk tersebut sudah digunakan.")
+                else:
+                    with closing(get_connection()) as connection:
+                        connection.execute(
+                            """
+                            INSERT INTO products
+                                (name, category, catalog_price, stock, cost_price)
+                            VALUES (?, ?, ?, 0, ?)
+                            """,
+                            (
+                                new_product_name,
+                                new_product_category,
+                                new_sale_price,
+                                new_cost_price,
+                            ),
+                        )
+                        connection.commit()
+                    st.success("Produk berhasil ditambahkan dengan stok awal 0 liter.")
+                    st.rerun()
+        elif active_page == "Kelola Akun" and role == "Admin":
+            st.subheader("Kelola akun pengguna")
+            st.caption(
+                "Akun Petugas lama perlu diberi kata sandi sebelum dapat digunakan. "
+                "Kata sandi disimpan dalam bentuk hash dan tidak ditampilkan."
+            )
+            account_rows = list_accounts()
+            st.dataframe(
+                pd.DataFrame(account_rows, columns=["Username", "Role"]),
+                hide_index=True,
+                width="stretch",
+            )
+
+            account_names = [account[0] for account in account_rows]
+            if account_names:
+                selected_account_name = st.selectbox(
+                    "Pilih akun untuk diubah",
+                    account_names,
+                    key="admin_account_selection",
+                )
+                selected_account = get_account(selected_account_name)
+                available_roles = list(ACCOUNT_ROLES)
+                if (
+                    selected_account_name == st.session_state.username_login
+                    and selected_account["role"] == "Admin"
+                ):
+                    available_roles = ["Admin"]
+                with st.form("edit_account_form"):
+                    updated_role = st.selectbox(
+                        "Role akun",
+                        available_roles,
+                        index=available_roles.index(selected_account["role"]),
+                    )
+                    updated_password = st.text_input(
+                        "Kata sandi baru (kosongkan jika tidak diubah)",
+                        type="password",
+                    )
+                    update_account_submitted = st.form_submit_button(
+                        "Simpan akun"
+                    )
+                if update_account_submitted:
+                    if (
+                        not selected_account["password_hash"]
+                        and len(updated_password) < 8
+                    ):
+                        st.error(
+                            "Akun ini belum memiliki kata sandi. "
+                            "Masukkan minimal 8 karakter."
+                        )
+                    elif update_account(
+                        selected_account_name, updated_password, updated_role
+                    ):
+                        st.success("Akun berhasil diperbarui.")
+                        st.rerun()
+                    else:
+                        st.error(
+                            "Perubahan akun ditolak. Pastikan masih ada Admin "
+                            "yang aktif dan data akun valid."
+                        )
+
+            st.divider()
+            st.subheader("Buat akun pengguna")
+            with st.form("create_account_form"):
+                new_account_username = st.text_input("Username baru")
+                new_account_role = st.selectbox(
+                    "Role pengguna baru", ACCOUNT_ROLES
+                )
+                new_account_password = st.text_input(
+                    "Kata sandi awal", type="password"
+                )
+                create_account_submitted = st.form_submit_button("Buat akun")
+            if create_account_submitted:
+                if len(new_account_password) < 8:
+                    st.error("Kata sandi harus memiliki minimal 8 karakter.")
+                elif create_account(
+                    new_account_username,
+                    new_account_password,
+                    new_account_role,
+                ):
+                    st.success("Akun berhasil dibuat.")
+                    st.rerun()
+                else:
+                    st.error(
+                        "Akun gagal dibuat. Periksa username, role, dan "
+                        "pastikan username belum digunakan."
+                    )
         elif active_page == "Laporan Penjualan dan Keuntungan":
             st.subheader("Laporan Penjualan dan Keuntungan")
             st.caption("Pantau omzet, transaksi, dan estimasi keuntungan berdasarkan periode yang dipilih.")
@@ -1802,7 +1924,6 @@ def main():
     )
     kpi_col2.metric("Omzet hari ini", format_rupiah(omzet_hari_ini))
 
-    stok_menipis = stok_bbm[stok_bbm["stock"] <= 100].sort_values("stock")
     if not stok_menipis.empty:
         st.warning(
             "Stok menipis: "
@@ -1812,10 +1933,11 @@ def main():
             )
             + ". Segera lakukan pengisian ulang stok."
         )
-        if st.button("Lanjut ke Pengisian Ulang Stok", type="primary"):
-            st.session_state["pending_page"] = "Pengisian Ulang Stok"
-            st.query_params["page"] = "Pengisian Ulang Stok"
-            st.rerun()
+        if role == "Admin":
+            if st.button("Lanjut ke Pengisian Ulang Stok", type="primary"):
+                st.session_state["pending_page"] = "Pengisian Ulang Stok"
+                st.query_params["page"] = "Pengisian Ulang Stok"
+                st.rerun()
     chart_column, status_column = st.columns([1.65, 1])
     with chart_column:
         with st.container(border=True):

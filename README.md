@@ -17,6 +17,23 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
 - Laporan penjualan dan keuntungan
 - Filter produk dan kategori
 - Riwayat pembelian stok
+- Hak akses berbasis peran Admin, Petugas, dan Owner
+- Login dengan kata sandi yang disimpan dalam bentuk hash
+- Pengelolaan produk, akun, dan role oleh Admin
+
+## Hak akses
+
+| Fitur | Admin | Petugas | Owner |
+|---|---:|---:|---:|
+| Dashboard dan melihat stok BBM | Ya | Ya | Ya |
+| Transaksi penjualan | Ya | Ya | Tidak |
+| Pengisian ulang stok | Ya | Tidak | Tidak |
+| Melihat riwayat transaksi dan pembelian stok | Ya | Ya | Ya |
+| Mengelola produk, harga jual, dan harga modal | Ya | Tidak | Tidak |
+| Menghapus riwayat transaksi atau pembelian stok | Ya | Tidak | Tidak |
+| Melihat laporan penjualan dan estimasi keuntungan | Ya | Tidak | Ya |
+| Mengunduh laporan | Ya | Tidak | Ya |
+| Mengelola akun dan role | Ya | Tidak | Tidak |
 
 ## Teknologi
 
@@ -41,9 +58,28 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
    streamlit run app.py
    ```
 
+5. Untuk setup pertama, atur secret `INITIAL_ADMIN_SETUP_KEY` melalui Streamlit secrets
+   (di Streamlit Community Cloud: **App settings → Secrets**). Gunakan nilai acak yang
+   panjang, lalu buka aplikasi untuk membuat akun Admin dengan username `AdminNE` dan
+   kata sandi pilihan Anda. Hapus secret setup setelah akun Admin berhasil dibuat.
+
+6. Masuk sebagai Admin, lalu buka **Kelola Akun** untuk membuat akun `OwnerNE` dengan
+   role Owner dan `OprNE` dengan role Petugas. Akun Petugas lama (`ryan`, `wilis`,
+   `amel`, dan `tasya`) tersedia tanpa kata sandi sampai Admin mengaturnya di halaman
+   tersebut.
+
+Untuk pengembangan lokal, secret dapat ditulis pada `.streamlit/secrets.toml`:
+
+```toml
+INITIAL_ADMIN_SETUP_KEY = "ganti-dengan-kunci-acak-yang-panjang"
+```
+
+Jangan commit file secrets atau membagikan kata sandinya.
+
 ## Struktur utama
 
 - `app.py` = aplikasi utama
+- `database.py` = koneksi database, akun, role, dan hash kata sandi
 - `penjualan_bbm.db` = database SQLite
 - `requirements.txt` = dependency aplikasi
 
