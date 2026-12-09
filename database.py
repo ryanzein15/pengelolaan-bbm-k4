@@ -115,10 +115,14 @@ def initialize_accounts():
             )
         if "password_hash" not in columns:
             connection.execute("ALTER TABLE accounts ADD COLUMN password_hash TEXT")
-        connection.executemany(
-            "INSERT OR IGNORE INTO accounts (username, role) VALUES (?, 'Petugas')",
-            [(username.lower(),) for username in ALLOWED_USERNAMES],
-        )
+        account_count = connection.execute(
+            "SELECT COUNT(*) FROM accounts"
+        ).fetchone()[0]
+        if account_count == 0:
+            connection.executemany(
+                "INSERT OR IGNORE INTO accounts (username, role) VALUES (?, 'Petugas')",
+                [(username.lower(),) for username in ALLOWED_USERNAMES],
+            )
         connection.commit()
 
 

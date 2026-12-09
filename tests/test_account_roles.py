@@ -95,6 +95,7 @@ class AccountRoleTests(unittest.TestCase):
         recovery_key = "temporary-recovery-key"
         self.assertTrue(database.reset_accounts(accounts, recovery_key))
         self.assertTrue(database.is_account_reset_key_used(recovery_key))
+        database.initialize_accounts()
         self.assertEqual(
             database.list_accounts(),
             [
