@@ -20,6 +20,7 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
 - Hak akses berbasis peran Admin, Petugas, dan Owner
 - Login dengan kata sandi yang disimpan dalam bentuk hash
 - Pengelolaan produk, akun, dan role oleh Admin
+- Data transaksi contoh untuk menampilkan riwayat dan dashboard
 
 ## Hak akses
 
@@ -67,6 +68,10 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
    role Owner dan `OprNE` dengan role Petugas. Akun Petugas lama (`ryan`, `wilis`,
    `amel`, dan `tasya`) tersedia tanpa kata sandi sampai Admin mengaturnya di halaman
    tersebut.
+
+Database baru memuat transaksi contoh Agustus–Desember 2026. Data ini hanya untuk
+demonstrasi; transaksi contoh terbaru ditambahkan satu kali saat inisialisasi dan tidak
+menghapus transaksi yang sudah ada.
 
 Untuk pengembangan lokal, secret dapat ditulis pada `.streamlit/secrets.toml`:
 

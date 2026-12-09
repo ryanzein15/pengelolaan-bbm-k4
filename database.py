@@ -46,6 +46,45 @@ SEED_SALES = [
     ("2026-09-28", "Bio Solar", 7000, 2),
     ("2026-09-30", "Pertamina Dex", 26000, 3),
 ]
+# Transaksi contoh terbaru agar dashboard dan riwayat menampilkan periode
+# berjalan serta bulan sebelumnya pada deployment yang sudah memiliki data.
+RECENT_SEED_SALES = [
+    ("2026-10-02", "Pertalite", 10000, 13),
+    ("2026-10-05", "Pertamax", 16000, 9),
+    ("2026-10-08", "Bio Solar", 7000, 17),
+    ("2026-10-11", "Dexlite", 24000, 8),
+    ("2026-10-14", "Pertamina Dex", 26000, 6),
+    ("2026-10-17", "Pertalite", 10000, 16),
+    ("2026-10-20", "Pertamax", 16000, 11),
+    ("2026-10-23", "Bio Solar", 7000, 19),
+    ("2026-10-26", "Dexlite", 24000, 9),
+    ("2026-10-29", "Pertamina Dex", 26000, 7),
+    ("2026-11-01", "Pertalite", 10000, 12),
+    ("2026-11-02", "Pertamax", 16000, 8),
+    ("2026-11-03", "Bio Solar", 7000, 20),
+    ("2026-11-05", "Dexlite", 24000, 10),
+    ("2026-11-06", "Pertamina Dex", 26000, 9),
+    ("2026-11-08", "Pertalite", 10000, 15),
+    ("2026-11-10", "Pertamax", 16000, 10),
+    ("2026-11-12", "Dexlite", 24000, 8),
+    ("2026-11-14", "Bio Solar", 7000, 15),
+    ("2026-11-16", "Pertalite", 10000, 18),
+    ("2026-11-18", "Pertamina Dex", 26000, 7),
+    ("2026-11-20", "Pertamax", 16000, 12),
+    ("2026-11-22", "Dexlite", 24000, 10),
+    ("2026-11-24", "Bio Solar", 7000, 22),
+    ("2026-11-26", "Pertalite", 10000, 14),
+    ("2026-11-28", "Pertamax", 16000, 9),
+    ("2026-11-30", "Dexlite", 24000, 11),
+    ("2026-12-01", "Pertalite", 10000, 16),
+    ("2026-12-02", "Pertamax", 16000, 10),
+    ("2026-12-03", "Bio Solar", 7000, 18),
+    ("2026-12-04", "Dexlite", 24000, 9),
+    ("2026-12-05", "Pertamina Dex", 26000, 8),
+    ("2026-12-06", "Pertalite", 10000, 12),
+    ("2026-12-07", "Pertamax", 16000, 11),
+    ("2026-12-08", "Bio Solar", 7000, 14),
+]
 
 
 def get_connection():
@@ -362,6 +401,40 @@ def initialize_database():
                 WHERE unit_cost IS NULL
                 """
             )
+
+        product_ids = dict(
+            connection.execute("SELECT name, id FROM products").fetchall()
+        )
+        product_costs = dict(
+            connection.execute("SELECT id, cost_price FROM products").fetchall()
+        )
+        connection.executemany(
+            """
+            INSERT INTO sales
+                (sale_date, product_id, unit_price, unit_cost, quantity, total)
+            SELECT ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM sales
+                WHERE sale_date = ? AND product_id = ?
+                    AND unit_price = ? AND quantity = ?
+            )
+            """,
+            [
+                (
+                    sale_date,
+                    product_ids[name],
+                    price,
+                    product_costs[product_ids[name]],
+                    quantity,
+                    price * quantity,
+                    sale_date,
+                    product_ids[name],
+                    price,
+                    quantity,
+                )
+                for sale_date, name, price, quantity in RECENT_SEED_SALES
+            ],
+        )
         connection.commit()
 
 
