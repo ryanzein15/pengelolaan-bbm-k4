@@ -69,6 +69,13 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
    `amel`, dan `tasya`) tersedia tanpa kata sandi sampai Admin mengaturnya di halaman
    tersebut.
 
+Jika akses Admin hilang, atur sementara secret `ACCOUNT_RESET_SETUP_KEY` dengan nilai
+acak panjang dan belum pernah dipakai. Pada halaman login, buka **Pemulihan akun**,
+masukkan secret, lalu tentukan kata sandi baru untuk Admin, Petugas, dan Owner. Reset
+ini mengganti semua akun, tidak menghapus produk atau transaksi, dan mengakhiri sesi
+lama setelah halaman dimuat ulang. Setiap secret hanya dapat digunakan sekali. Hapus
+secret dari pengaturan aplikasi segera setelah reset berhasil.
+
 Database baru memuat transaksi contoh Agustus–Desember 2026. Data ini hanya untuk
 demonstrasi; transaksi contoh terbaru ditambahkan satu kali saat inisialisasi dan tidak
 menghapus transaksi yang sudah ada.

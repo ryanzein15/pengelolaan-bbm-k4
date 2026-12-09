@@ -1,3 +1,4 @@
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,9 +27,11 @@ class RoleAccessTests(unittest.TestCase):
 
     def render_as(self, username, page="Dashboard"):
         app = AppTest.from_file(str(APP_PATH))
+        account = database.get_account(username)
         app.session_state["dashboard_masuk"] = True
         app.session_state["username_login"] = username
         app.session_state["active_page"] = page
+        app.session_state["auth_password_hash"] = account["password_hash"]
         app.run(timeout=30)
         self.assertFalse(app.exception, [str(error) for error in app.exception])
         return app
@@ -95,6 +98,32 @@ class RoleAccessTests(unittest.TestCase):
         self.assertFalse(app.exception, [str(error) for error in app.exception])
         self.assertTrue(
             any(field.label == "Kata sandi awal" for field in app.text_input)
+        )
+
+    def test_password_change_invalidates_existing_session(self):
+        app = self.render_as("petugas")
+        self.assertTrue(app.session_state["dashboard_masuk"])
+
+        self.assertTrue(
+            database.update_account(
+                "petugas", "updated-petugas-passphrase", "Petugas"
+            )
+        )
+        app.run(timeout=30)
+
+        self.assertFalse(app.exception, [str(error) for error in app.exception])
+        self.assertFalse(app.session_state["dashboard_masuk"])
+
+    def test_login_shows_recovery_form_when_temporary_key_is_configured(self):
+        with patch.dict(
+            "os.environ", {"ACCOUNT_RESET_SETUP_KEY": "temporary-reset-key"}
+        ):
+            app = AppTest.from_file(str(APP_PATH)).run(timeout=30)
+
+        self.assertFalse(app.exception, [str(error) for error in app.exception])
+        self.assertIn(
+            "Kunci pemulihan",
+            {field.label for field in app.text_input},
         )
 
 

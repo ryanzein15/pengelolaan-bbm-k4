@@ -78,6 +78,61 @@ class AccountRoleTests(unittest.TestCase):
     def test_malformed_password_hash_is_rejected(self):
         self.assertFalse(database.verify_password("any-password", "not-a-hash"))
 
+    def test_reset_accounts_replaces_old_accounts_and_hashes_new_passwords(self):
+        database.initialize_database()
+        connection = database.get_connection()
+        sales_before_reset = connection.execute(
+            "SELECT COUNT(*) FROM sales"
+        ).fetchone()[0]
+        connection.close()
+
+        accounts = [
+            ("AdminNE", "Admin", "admin-passphrase"),
+            ("OprNE", "Petugas", "petugas-passphrase"),
+            ("OwnerNE", "Owner", "owner-passphrase"),
+        ]
+
+        recovery_key = "temporary-recovery-key"
+        self.assertTrue(database.reset_accounts(accounts, recovery_key))
+        self.assertTrue(database.is_account_reset_key_used(recovery_key))
+        self.assertEqual(
+            database.list_accounts(),
+            [
+                ("adminne", "Admin"),
+                ("oprne", "Petugas"),
+                ("ownerne", "Owner"),
+            ],
+        )
+        for username, _, password in accounts:
+            account = database.get_account(username)
+            self.assertTrue(
+                database.verify_password(password, account["password_hash"])
+            )
+
+        connection = database.get_connection()
+        self.assertEqual(
+            connection.execute("SELECT COUNT(*) FROM sales").fetchone()[0],
+            sales_before_reset,
+        )
+        connection.close()
+        self.assertFalse(database.reset_accounts(accounts, recovery_key))
+
+    def test_invalid_account_reset_keeps_existing_accounts(self):
+        database.create_initial_admin("admin", "secure-passphrase")
+        original_accounts = database.list_accounts()
+
+        self.assertFalse(
+            database.reset_accounts(
+                [
+                    ("adminne", "Admin", "admin-passphrase"),
+                    ("oprne", "Petugas", "short"),
+                    ("ownerne", "Owner", "owner-passphrase"),
+                ],
+                "temporary-recovery-key",
+            )
+        )
+        self.assertEqual(database.list_accounts(), original_accounts)
+
 
 if __name__ == "__main__":
     unittest.main()

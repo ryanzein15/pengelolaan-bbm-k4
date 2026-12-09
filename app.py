@@ -14,9 +14,11 @@ from database import (
     get_connection,
     get_account,
     has_admin_account,
+    is_account_reset_key_used,
     initialize_accounts,
     initialize_database,
     list_accounts,
+    reset_accounts,
     update_account,
     verify_password,
 )
@@ -59,6 +61,17 @@ def get_initial_admin_setup_key():
         return ""
 
 
+def get_account_reset_key():
+    """Ambil kunci sementara untuk pemulihan seluruh akun."""
+    environment_key = os.environ.get("ACCOUNT_RESET_SETUP_KEY", "").strip()
+    if environment_key:
+        return environment_key
+    try:
+        return str(st.secrets["ACCOUNT_RESET_SETUP_KEY"]).strip()
+    except (KeyError, FileNotFoundError):
+        return ""
+
+
 def exit_login():
     """Kosongkan formulir masuk dan tampilkan konfirmasi keluar."""
     st.session_state.username_masuk = ""
@@ -72,6 +85,7 @@ def logout_account():
         "dashboard_masuk",
         "username_login",
         "role_login",
+        "auth_password_hash",
         "username_masuk",
         "tanggal_transaksi",
         "active_page",
@@ -415,12 +429,19 @@ def main():
 
     if st.session_state.get("dashboard_masuk", False):
         account = get_account(st.session_state.get("username_login", ""))
-        if account and account["password_hash"]:
+        if (
+            account
+            and account["password_hash"]
+            and account["password_hash"]
+            == st.session_state.get("auth_password_hash")
+        ):
             st.session_state.role_login = account["role"]
         else:
             st.session_state.dashboard_masuk = False
             st.session_state.username_login = ""
             st.session_state.role_login = ""
+            st.session_state.pop("auth_password_hash", None)
+            st.session_state["account_reset_success"] = False
 
     st.markdown(
         """
@@ -598,6 +619,9 @@ def main():
                 ):
                     st.session_state.username_login = username_normalized
                     st.session_state.role_login = account["role"]
+                    st.session_state.auth_password_hash = account[
+                        "password_hash"
+                    ]
                     st.session_state.tanggal_transaksi = date.today()
                     st.session_state.dashboard_masuk = True
                     st.rerun()
@@ -608,6 +632,104 @@ def main():
                 st.button(
                     "Keluar", use_container_width=True, on_click=exit_login
                 )
+        if st.session_state.pop("account_reset_success", False):
+            st.success(
+                "Semua akun berhasil diganti. Silakan masuk dengan akun baru."
+            )
+            st.warning(
+                "Hapus `ACCOUNT_RESET_SETUP_KEY` dari Streamlit secrets sekarang."
+            )
+
+        with st.expander("Pemulihan akun"):
+            reset_key = get_account_reset_key()
+            if not reset_key:
+                st.info(
+                    "Untuk mengaktifkan pemulihan, tambahkan secret "
+                    "`ACCOUNT_RESET_SETUP_KEY` di pengaturan aplikasi, "
+                    "lalu muat ulang halaman."
+                )
+            elif is_account_reset_key_used(reset_key):
+                st.warning(
+                    "Kunci pemulihan ini sudah pernah dipakai. Hapus secret "
+                    "dari pengaturan aplikasi."
+                )
+            else:
+                st.warning(
+                    "Tindakan ini mengganti semua akun lama, tetapi tidak "
+                    "menghapus transaksi atau produk."
+                )
+                with st.form("reset_all_accounts", clear_on_submit=True):
+                    entered_reset_key = st.text_input(
+                        "Kunci pemulihan",
+                        type="password",
+                        key="reset_recovery_key",
+                    )
+                    admin_password = st.text_input(
+                        "Kata sandi Admin baru",
+                        type="password",
+                        key="reset_admin_password",
+                    )
+                    confirm_admin_password = st.text_input(
+                        "Ulangi kata sandi Admin",
+                        type="password",
+                        key="reset_confirm_admin_password",
+                    )
+                    petugas_password = st.text_input(
+                        "Kata sandi Petugas baru",
+                        type="password",
+                        key="reset_petugas_password",
+                    )
+                    confirm_petugas_password = st.text_input(
+                        "Ulangi kata sandi Petugas",
+                        type="password",
+                        key="reset_confirm_petugas_password",
+                    )
+                    owner_password = st.text_input(
+                        "Kata sandi Owner baru",
+                        type="password",
+                        key="reset_owner_password",
+                    )
+                    confirm_owner_password = st.text_input(
+                        "Ulangi kata sandi Owner",
+                        type="password",
+                        key="reset_confirm_owner_password",
+                    )
+                    confirm_reset = st.checkbox(
+                        "Saya memahami semua akun lama akan diganti.",
+                        key="reset_confirm_all_accounts",
+                    )
+                    reset_submitted = st.form_submit_button(
+                        "Reset semua akun", type="primary"
+                    )
+
+                if reset_submitted:
+                    if not hmac.compare_digest(
+                        entered_reset_key, reset_key
+                    ):
+                        st.error("Kunci pemulihan tidak sesuai.")
+                    elif not confirm_reset:
+                        st.error("Konfirmasi reset akun terlebih dahulu.")
+                    elif (
+                        admin_password != confirm_admin_password
+                        or petugas_password != confirm_petugas_password
+                        or owner_password != confirm_owner_password
+                    ):
+                        st.error("Kata sandi dan konfirmasi harus sama.")
+                    elif not reset_accounts(
+                        [
+                            ("AdminNE", "Admin", admin_password),
+                            ("OprNE", "Petugas", petugas_password),
+                            ("OwnerNE", "Owner", owner_password),
+                        ],
+                        entered_reset_key,
+                    ):
+                        st.error(
+                            "Reset gagal. Pastikan kata sandi minimal "
+                            "8 karakter dan kunci belum pernah dipakai."
+                        )
+                    else:
+                        st.session_state["account_reset_success"] = True
+                        st.rerun()
         return
 
     role = st.session_state.role_login

@@ -284,6 +284,89 @@ def create_initial_admin(username, password):
         return cursor.rowcount == 1
 
 
+def _account_reset_key_hash(recovery_key):
+    return hashlib.sha256(recovery_key.encode("utf-8")).hexdigest()
+
+
+def is_account_reset_key_used(recovery_key):
+    """Periksa apakah kunci pemulihan ini sudah pernah dipakai."""
+    if not recovery_key:
+        return False
+    with closing(get_connection()) as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS account_reset_keys (
+                key_hash TEXT PRIMARY KEY,
+                used_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.commit()
+        return (
+            connection.execute(
+                "SELECT 1 FROM account_reset_keys WHERE key_hash = ?",
+                (_account_reset_key_hash(recovery_key),),
+            ).fetchone()
+            is not None
+        )
+
+
+def reset_accounts(accounts, recovery_key):
+    """Ganti seluruh akun secara atomik tanpa mengubah data operasional."""
+    if not recovery_key or len(accounts) != len(ACCOUNT_ROLES):
+        return False
+
+    normalized_accounts = []
+    usernames = set()
+    roles = set()
+    for username, role, password in accounts:
+        username = username.strip().lower()
+        if (
+            not USERNAME_PATTERN.fullmatch(username)
+            or role not in ACCOUNT_ROLES
+            or len(password) < 8
+            or username in usernames
+            or role in roles
+        ):
+            return False
+        usernames.add(username)
+        roles.add(role)
+        normalized_accounts.append((username, role, hash_password(password)))
+
+    if roles != set(ACCOUNT_ROLES):
+        return False
+
+    with closing(get_connection()) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS account_reset_keys (
+                key_hash TEXT PRIMARY KEY,
+                used_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        key_hash = _account_reset_key_hash(recovery_key)
+        if connection.execute(
+            "SELECT 1 FROM account_reset_keys WHERE key_hash = ?", (key_hash,)
+        ).fetchone():
+            connection.rollback()
+            return False
+        connection.execute("DELETE FROM accounts")
+        connection.executemany(
+            """
+            INSERT INTO accounts (username, role, password_hash)
+            VALUES (?, ?, ?)
+            """,
+            normalized_accounts,
+        )
+        connection.execute(
+            "INSERT INTO account_reset_keys (key_hash) VALUES (?)", (key_hash,)
+        )
+        connection.commit()
+    return True
+
+
 def initialize_database():
     """Buat tabel, isi katalog, dan isi transaksi simulasi jika masih kosong."""
     with closing(get_connection()) as connection:
