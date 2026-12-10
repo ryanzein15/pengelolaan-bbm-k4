@@ -93,6 +93,22 @@ class RoleAccessTests(unittest.TestCase):
         self.assertIn("Kelola Produk", pages)
         self.assertIn("Kelola Akun", pages)
 
+        app.radio[0].set_value("Transaksi Penjualan")
+        app.run(timeout=30)
+        self.assertFalse(app.exception, [str(error) for error in app.exception])
+        self.assertNotIn(
+            "Reset riwayat penjualan",
+            {button.label for button in app.button},
+        )
+
+        app.radio[0].set_value("Pengisian Ulang Stok")
+        app.run(timeout=30)
+        self.assertFalse(app.exception, [str(error) for error in app.exception])
+        self.assertNotIn(
+            "Reset riwayat pembelian stok",
+            {button.label for button in app.button},
+        )
+
         app.radio[0].set_value("Kelola Akun")
         app.run(timeout=30)
         self.assertFalse(app.exception, [str(error) for error in app.exception])

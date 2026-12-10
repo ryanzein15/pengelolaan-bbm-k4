@@ -31,7 +31,6 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
 | Pengisian ulang stok | Ya | Tidak | Tidak |
 | Melihat riwayat transaksi dan pembelian stok | Ya | Ya | Ya |
 | Mengelola produk, harga jual, dan harga modal | Ya | Tidak | Tidak |
-| Menghapus riwayat transaksi atau pembelian stok | Ya | Tidak | Tidak |
 | Melihat laporan penjualan dan estimasi keuntungan | Ya | Tidak | Ya |
 | Mengunduh laporan | Ya | Tidak | Ya |
 | Mengelola akun dan role | Ya | Tidak | Tidak |

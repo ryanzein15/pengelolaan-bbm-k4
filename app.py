@@ -317,16 +317,6 @@ def get_stock_purchase_history(limit=10, product_name=None, month_filter=None):
     return run_query(sql, tuple(params))
 
 
-def reset_stock_purchase_history():
-    """Hapus riwayat pembelian stok dan kembalikan saldo produk ke 0."""
-    with closing(get_connection()) as connection:
-        connection.execute("DELETE FROM stock_purchases")
-        connection.execute(
-            "UPDATE products SET stock = 0, cost_price = CASE WHEN cost_price IS NULL OR cost_price <= 0 THEN catalog_price - 4000 ELSE cost_price END"
-        )
-        connection.commit()
-
-
 def get_purchase_status(purchased_at):
     """Tentukan status pengiriman teks secara sederhana berdasarkan waktu pembelian."""
     try:
@@ -1292,17 +1282,6 @@ def main():
                 st.divider()
                 st.subheader("Riwayat Pembelian")
 
-                if role == "Admin":
-                    with st.container():
-                        reset_confirm = st.checkbox("Saya ingin menghapus riwayat pembelian stok dan mulai dari awal.", value=False, key="reset_stock_history_confirm")
-                        if reset_confirm:
-                            if st.button("Reset riwayat pembelian stok", type="secondary", use_container_width=True):
-                                reset_stock_purchase_history()
-                                st.session_state.pop("show_struk", None)
-                                st.session_state.pop("struk_terakhir", None)
-                                st.success("Riwayat pembelian stok berhasil dihapus. Stok produk direset ke awal.")
-                                st.rerun()
-
                 history_df = get_stock_purchase_history(limit=None).copy()
                 if not history_df.empty:
                     history_df["status_pengiriman"] = history_df["tanggal_pembelian"].apply(
@@ -1508,27 +1487,6 @@ def main():
 
             st.divider()
             st.subheader("Riwayat transaksi terakhir")
-            if role == "Admin":
-                if st.button("Reset riwayat penjualan", key="reset_riwayat_penjualan", type="secondary"):
-                    st.session_state["confirm_reset_penjualan"] = True
-
-                if st.session_state.get("confirm_reset_penjualan"):
-                    st.warning("Yakin ingin menghapus semua riwayat penjualan? Stok produk akan kembali ke kondisi awal.")
-                    col_reset_yes, col_reset_no = st.columns(2)
-                    with col_reset_yes:
-                        if st.button("Ya, reset", key="confirm_reset_penjualan_yes", type="primary"):
-                            with closing(get_connection()) as connection:
-                                connection.execute("DELETE FROM sales")
-                                connection.execute("UPDATE products SET stock = 50")
-                                connection.commit()
-                            st.session_state.pop("confirm_reset_penjualan", None)
-                            st.success("Riwayat penjualan berhasil dihapus.")
-                            st.rerun()
-                    with col_reset_no:
-                        if st.button("Batal", key="confirm_reset_penjualan_no", type="secondary"):
-                            st.session_state.pop("confirm_reset_penjualan", None)
-                            st.rerun()
-
             recent_transactions = run_query(
                 """
                 SELECT
