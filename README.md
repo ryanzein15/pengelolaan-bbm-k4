@@ -11,6 +11,7 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
 ## Fitur utama
 
 - Dashboard operasional
+- Dashboard Owner dan Admin dengan filter periode/kategori, perbandingan setara, ringkasan stok, serta ekspor KPI, tren, dan peringkat CSV
 - Data stok BBM
 - Transaksi penjualan
 - Pengisian ulang stok
@@ -29,7 +30,8 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
 | Dashboard dan melihat stok BBM | Ya | Ya | Ya |
 | Transaksi penjualan | Ya | Ya | Tidak |
 | Pengisian ulang stok | Ya | Tidak | Tidak |
-| Melihat riwayat transaksi dan pembelian stok | Ya | Ya | Ya |
+| Melihat detail transaksi pada laporan | Ya | Tidak | Ya |
+| Melihat riwayat pembelian stok | Ya | Ya | Tidak |
 | Mengelola produk, harga jual, dan harga modal | Ya | Tidak | Tidak |
 | Melihat laporan penjualan dan estimasi keuntungan | Ya | Tidak | Ya |
 | Mengunduh laporan | Ya | Tidak | Ya |

@@ -42,9 +42,6 @@ ROLE_PAGES = {
     ],
     "Owner": [
         "Dashboard",
-        "Data Stok BBM",
-        "Riwayat Transaksi",
-        "Riwayat Pembelian Stok",
         "Laporan Penjualan dan Keuntungan",
     ],
 }
@@ -1019,25 +1016,36 @@ def main():
                 st.rerun()
 
             st.divider()
-            st.header("Filter laporan")
+            st.subheader("Filter Dashboard")
+            today = date.today()
             period = st.date_input(
-                "Periode",
-                value=(first_date, last_date),
+                "Periode dashboard",
+                value=(today.replace(day=1), today),
                 format="DD/MM/YYYY",
+                key="dashboard_period",
             )
             selected_categories = st.multiselect(
-                "Kategori", options=categories, default=categories
+                "Kategori dashboard",
+                options=categories,
+                default=categories,
+                key="dashboard_categories",
             )
-            min_revenue = st.slider(
-                "Omzet minimum per produk (Rp)",
-                min_value=0,
-                max_value=500000,
-                value=0,
-                step=25000,
+            min_revenue = 0
+        elif active_page == "Dashboard" and role == "Owner":
+            st.subheader("Filter Dashboard")
+            today = date.today()
+            period = st.date_input(
+                "Periode dashboard",
+                value=(today.replace(day=1), today),
+                format="DD/MM/YYYY",
+                key="dashboard_period",
             )
-        elif active_page == "Dashboard":
-            period = (first_date, last_date)
-            selected_categories = categories
+            selected_categories = st.multiselect(
+                "Kategori dashboard",
+                options=categories,
+                default=categories,
+                key="dashboard_categories",
+            )
             min_revenue = 0
 
     if role == "Petugas" and active_page == "Dashboard":
@@ -1874,6 +1882,15 @@ def main():
 
         return
 
+    today = date.today()
+    dashboard_title = (
+        "Dashboard Owner" if role == "Owner" else "Dashboard Penjualan BBM"
+    )
+    dashboard_subheading = (
+        "Ringkasan kinerja untuk mendukung keputusan bisnis."
+        if role == "Owner"
+        else "Pantau penjualan, persediaan, dan kondisi operasional."
+    )
     st.markdown(
         f"""
         <div style="
@@ -1881,10 +1898,8 @@ def main():
             gap:1rem; margin-bottom:1.2rem;">
             <div>
                 <p class="dashboard-eyebrow">Ringkasan operasional</p>
-                <h1 class="dashboard-heading">Dashboard Penjualan BBM</h1>
-                <p class="dashboard-subheading">
-                    Pantau penjualan, persediaan, dan kondisi operasional.
-                </p>
+                <h1 class="dashboard-heading">{dashboard_title}</h1>
+                <p class="dashboard-subheading">{dashboard_subheading}</p>
             </div>
             <div style="
                 color:#64748b; background:#fff; border:1px solid #e5ebf1;
@@ -1895,116 +1910,336 @@ def main():
         """,
         unsafe_allow_html=True,
     )
-    dashboard_where = "WHERE 1 = 1"
-    sales_chart = get_report_by_month(dashboard_where, [])
     dashboard_col1, dashboard_col2, dashboard_col3, dashboard_col4 = st.columns(4)
     stok_bbm = df_products[df_products["category"] != "Add on"]
-
-    today = date.today()
-    current_period_start = today.replace(day=1)
-    previous_period_end = current_period_start - timedelta(days=1)
-    previous_period_start = previous_period_end.replace(day=1)
-    previous_period_end = previous_period_start.replace(
-        day=min(today.day, previous_period_end.day)
-    )
-    current_period_where = "WHERE sales.sale_date BETWEEN ? AND ?"
-    current_period_params = [
-        current_period_start.isoformat(),
-        today.isoformat(),
-    ]
-    previous_period_params = [
-        previous_period_start.isoformat(),
-        previous_period_end.isoformat(),
-    ]
-    month_summary = get_summary(current_period_where, current_period_params)
-    previous_month_summary = get_summary(
-        current_period_where, previous_period_params
-    )
-    month_profit = get_dashboard_profit(
-        current_period_where, current_period_params
-    )
-    previous_month_profit = get_dashboard_profit(
-        current_period_where, previous_period_params
-    )
     stok_menipis = stok_bbm[stok_bbm["stock"] <= 100].sort_values("stock")
-
-    today_str = date.today().isoformat()
-    today_summary = run_query(
-        """
-        SELECT
-            COALESCE(SUM(sales.total), 0) AS omzet_hari_ini,
-            COALESCE(SUM(sales.quantity), 0) AS liter_hari_ini,
-            COUNT(*) AS transaksi_hari_ini
-        FROM sales
-        WHERE sales.sale_date = ?
-        """,
-        (today_str,),
-    )
-    omzet_hari_ini = int(today_summary.iloc[0]["omzet_hari_ini"] or 0)
-
-    st.caption(
-        f"Perbandingan bulan berjalan ({current_period_start:%d/%m}–{today:%d/%m}) "
-        f"dengan periode yang sama bulan lalu "
-        f"({previous_period_start:%d/%m}–{previous_period_end:%d/%m})."
-    )
-    dashboard_col1.metric(
-        "Omzet bulan ini",
-        format_rupiah(month_summary["omzet"]),
-        delta=format_period_change(
-            month_summary["omzet"], previous_month_summary["omzet"]
-        ),
-    )
-    if (
-        int(month_profit["transaksi_tanpa_modal"] or 0) == 0
-        and int(previous_month_profit["transaksi_tanpa_modal"] or 0) == 0
-    ):
-        dashboard_col2.metric(
-            "Estimasi laba kotor bulan ini",
-            format_rupiah(month_profit["estimasi_keuntungan"]),
-            delta=format_period_change(
-                month_profit["estimasi_keuntungan"],
-                previous_month_profit["estimasi_keuntungan"],
-            ),
-        )
-    else:
-        dashboard_col2.metric("Estimasi laba kotor bulan ini", "Belum lengkap")
-        st.info(
-            "Data modal untuk salah satu periode belum lengkap, sehingga "
-            "perbandingan estimasi laba kotor tidak dapat ditampilkan. "
-            "Atur harga modal produk di sidebar."
-        )
-    dashboard_col3.metric(
-        "Volume terjual bulan ini",
-        f"{int(month_summary['unit_terjual'] or 0):,} liter",
-        delta=format_period_change(
-            month_summary["unit_terjual"], previous_month_summary["unit_terjual"]
-        ),
-    )
     produk_menipis = ", ".join(
         f"{produk['name']} ({int(produk['stock']):,} L)"
         for _, produk in stok_menipis.iterrows()
     )
-    dashboard_col4.metric(
-        "Produk perlu restok (≤100 L)",
-        f"{len(stok_menipis)} produk",
-        delta=(
-            f"{int((stok_menipis['stock'] <= 0).sum())} habis"
-            if not stok_menipis.empty and (stok_menipis["stock"] <= 0).any()
-            else None
-        ),
-        delta_color="inverse",
-        help=produk_menipis or "Semua produk BBM memiliki stok di atas 100 liter.",
-    )
 
-    st.subheader("Kinerja hari ini")
-    kpi_col1, kpi_col2 = st.columns(2)
-    kpi_col1.metric(
-        "Penjualan hari ini",
-        f"{int(today_summary.iloc[0]['liter_hari_ini'] or 0):,} liter",
-    )
-    kpi_col2.metric("Omzet hari ini", format_rupiah(omzet_hari_ini))
+    if role in ("Admin", "Owner"):
+        if not isinstance(period, tuple) or len(period) != 2 or None in period:
+            st.info("Pilih tanggal awal dan tanggal akhir periode di sidebar.")
+            st.stop()
+        if period[0] > period[1]:
+            st.error("Tanggal awal periode tidak boleh setelah tanggal akhir.")
+            st.stop()
+        if not selected_categories:
+            st.warning("Pilih minimal satu kategori di sidebar.")
+            st.stop()
 
-    if not stok_menipis.empty:
+        start_date, end_date = period
+        dashboard_where, dashboard_params = build_filter(
+            start_date, end_date, selected_categories
+        )
+        period_days = (end_date - start_date).days + 1
+        previous_period_end = start_date - timedelta(days=1)
+        previous_period_start = previous_period_end - timedelta(
+            days=period_days - 1
+        )
+        previous_where, previous_params = build_filter(
+            previous_period_start, previous_period_end, selected_categories
+        )
+        dashboard_summary = get_summary(dashboard_where, dashboard_params)
+        previous_summary = get_summary(previous_where, previous_params)
+        dashboard_profit = get_dashboard_profit(
+            dashboard_where, dashboard_params
+        )
+        previous_profit = get_dashboard_profit(previous_where, previous_params)
+        sales_chart = get_report_by_month(dashboard_where, dashboard_params)
+        product_top = run_query(
+            f"""
+            SELECT
+                products.name AS produk,
+                products.category AS kategori,
+                SUM(sales.quantity) AS total_liter,
+                SUM(sales.total) AS omzet
+            {JOIN_SQL}
+            {dashboard_where}
+            GROUP BY products.id, products.name, products.category
+            ORDER BY total_liter DESC, omzet DESC
+            LIMIT 5
+            """,
+            dashboard_params,
+        )
+        sales_mix = run_query(
+            f"""
+            SELECT
+                products.category AS kategori,
+                COALESCE(SUM(sales.quantity), 0) AS unit_terjual
+            {JOIN_SQL}
+            {dashboard_where}
+            GROUP BY products.category
+            ORDER BY unit_terjual DESC
+            """,
+            dashboard_params,
+        )
+
+        st.caption(
+            f"Periode {start_date:%d/%m/%Y}–{end_date:%d/%m/%Y}; "
+            f"dibandingkan dengan periode setara "
+            f"{previous_period_start:%d/%m/%Y}–{previous_period_end:%d/%m/%Y}."
+        )
+        dashboard_col1.metric(
+            "Omzet periode",
+            format_rupiah(dashboard_summary["omzet"]),
+            delta=format_period_change(
+                dashboard_summary["omzet"], previous_summary["omzet"]
+            ),
+        )
+        profit_is_complete = (
+            int(dashboard_profit["transaksi_tanpa_modal"] or 0) == 0
+            and int(previous_profit["transaksi_tanpa_modal"] or 0) == 0
+        )
+        if profit_is_complete:
+            dashboard_col2.metric(
+                "Estimasi laba kotor",
+                format_rupiah(dashboard_profit["estimasi_keuntungan"]),
+                delta=format_period_change(
+                    dashboard_profit["estimasi_keuntungan"],
+                    previous_profit["estimasi_keuntungan"],
+                ),
+            )
+        else:
+            dashboard_col2.metric("Estimasi laba kotor", "Belum lengkap")
+            st.info(
+                "Data modal untuk salah satu periode belum lengkap; "
+                "perbandingan laba tidak dapat ditampilkan."
+            )
+        dashboard_col3.metric(
+            "Volume terjual",
+            f"{int(dashboard_summary['unit_terjual'] or 0):,} liter",
+            delta=format_period_change(
+                dashboard_summary["unit_terjual"],
+                previous_summary["unit_terjual"],
+            ),
+        )
+        dashboard_col4.metric(
+            "Jumlah transaksi",
+            int(dashboard_summary["jumlah_transaksi"]),
+            delta=format_period_change(
+                dashboard_summary["jumlah_transaksi"],
+                previous_summary["jumlah_transaksi"],
+            ),
+        )
+        if role == "Admin":
+            today_summary = run_query(
+                """
+                SELECT
+                    COALESCE(SUM(sales.total), 0) AS omzet_hari_ini,
+                    COALESCE(SUM(sales.quantity), 0) AS liter_hari_ini,
+                    COUNT(*) AS transaksi_hari_ini
+                FROM sales
+                WHERE sales.sale_date = ?
+                """,
+                (today.isoformat(),),
+            )
+            omzet_hari_ini = int(today_summary.iloc[0]["omzet_hari_ini"] or 0)
+            st.subheader("Kinerja hari ini")
+            st.caption(
+                "Metrik hari ini memakai semua kategori dan tidak mengikuti "
+                "filter dashboard."
+            )
+            kpi_col1, kpi_col2 = st.columns(2)
+            kpi_col1.metric(
+                "Penjualan hari ini",
+                f"{int(today_summary.iloc[0]['liter_hari_ini'] or 0):,} liter",
+            )
+            kpi_col2.metric("Omzet hari ini", format_rupiah(omzet_hari_ini))
+
+        category_filter = ", ".join(selected_categories)
+        selected_period_label = (
+            f"{start_date.isoformat()} s.d. {end_date.isoformat()}"
+        )
+        previous_period_label = (
+            f"{previous_period_start.isoformat()} s.d. "
+            f"{previous_period_end.isoformat()}"
+        )
+        dashboard_export_rows = []
+
+        def add_dashboard_export_row(
+            section,
+            period_label,
+            category,
+            name,
+            metric_name,
+            value,
+            unit,
+            comparison_period="",
+            comparison_value="",
+            change="",
+        ):
+            dashboard_export_rows.append(
+                {
+                    "Bagian": section,
+                    "Periode": period_label,
+                    "Kategori": category,
+                    "Nama": name,
+                    "Metrik": metric_name,
+                    "Nilai": value,
+                    "Satuan": unit,
+                    "Periode pembanding": comparison_period,
+                    "Nilai pembanding": comparison_value,
+                    "Perubahan": change,
+                }
+            )
+
+        kpi_rows = [
+            (
+                "Omzet",
+                dashboard_summary["omzet"],
+                "Rp",
+                previous_summary["omzet"],
+                format_period_change(
+                    dashboard_summary["omzet"], previous_summary["omzet"]
+                ),
+            ),
+            (
+                "Estimasi laba kotor",
+                dashboard_profit["estimasi_keuntungan"]
+                if profit_is_complete
+                else "",
+                "Rp",
+                previous_profit["estimasi_keuntungan"]
+                if profit_is_complete
+                else "",
+                (
+                    format_period_change(
+                        dashboard_profit["estimasi_keuntungan"],
+                        previous_profit["estimasi_keuntungan"],
+                    )
+                    if profit_is_complete
+                    else "Belum lengkap"
+                ),
+            ),
+            (
+                "Volume terjual",
+                dashboard_summary["unit_terjual"],
+                "liter",
+                previous_summary["unit_terjual"],
+                format_period_change(
+                    dashboard_summary["unit_terjual"],
+                    previous_summary["unit_terjual"],
+                ),
+            ),
+            (
+                "Jumlah transaksi",
+                dashboard_summary["jumlah_transaksi"],
+                "transaksi",
+                previous_summary["jumlah_transaksi"],
+                format_period_change(
+                    dashboard_summary["jumlah_transaksi"],
+                    previous_summary["jumlah_transaksi"],
+                ),
+            ),
+        ]
+        for metric_name, value, unit, comparison_value, change in kpi_rows:
+            add_dashboard_export_row(
+                "KPI",
+                selected_period_label,
+                category_filter,
+                "",
+                metric_name,
+                value,
+                unit,
+                previous_period_label,
+                comparison_value,
+                change,
+            )
+
+        for _, month in sales_chart.iterrows():
+            month_name = str(month["bulan"])
+            for metric_name, value, unit in [
+                ("Omzet", month["omzet"], "Rp"),
+                ("Volume terjual", month["unit_terjual"], "liter"),
+                ("Jumlah transaksi", month["jumlah_transaksi"], "transaksi"),
+            ]:
+                add_dashboard_export_row(
+                    "Tren bulanan",
+                    month_name,
+                    category_filter,
+                    "",
+                    metric_name,
+                    value,
+                    unit,
+                )
+
+        for rank, (_, product) in enumerate(product_top.iterrows(), start=1):
+            for metric_name, value, unit in [
+                ("Peringkat", rank, "urutan"),
+                ("Volume terjual", product["total_liter"], "liter"),
+                ("Omzet", product["omzet"], "Rp"),
+            ]:
+                add_dashboard_export_row(
+                    "Peringkat produk",
+                    selected_period_label,
+                    product["kategori"],
+                    product["produk"],
+                    metric_name,
+                    value,
+                    unit,
+                )
+
+        for _, category in sales_mix.iterrows():
+            add_dashboard_export_row(
+                "Komposisi kategori",
+                selected_period_label,
+                category["kategori"],
+                "",
+                "Volume terjual",
+                category["unit_terjual"],
+                "liter",
+            )
+
+        for metric_name, value in [
+            ("Produk perlu restok (≤100 L)", int((stok_bbm["stock"] <= 100).sum())),
+            ("Stok habis", int((stok_bbm["stock"] <= 0).sum())),
+            ("Stok tersedia", int((stok_bbm["stock"] > 100).sum())),
+        ]:
+            add_dashboard_export_row(
+                "Status stok saat ini",
+                "Saat ini",
+                "BBM",
+                "",
+                metric_name,
+                value,
+                "produk",
+            )
+
+        if role == "Admin":
+            for metric_name, value, unit in [
+                (
+                    "Penjualan hari ini",
+                    int(today_summary.iloc[0]["liter_hari_ini"] or 0),
+                    "liter",
+                ),
+                ("Omzet hari ini", omzet_hari_ini, "Rp"),
+                (
+                    "Transaksi hari ini",
+                    int(today_summary.iloc[0]["transaksi_hari_ini"] or 0),
+                    "transaksi",
+                ),
+            ]:
+                add_dashboard_export_row(
+                    "Kinerja hari ini",
+                    today.isoformat(),
+                    "Semua kategori",
+                    "",
+                    metric_name,
+                    value,
+                    unit,
+                )
+
+        dashboard_export = pd.DataFrame(dashboard_export_rows)
+        st.download_button(
+            "Unduh data dashboard (CSV)",
+            data=to_csv_bytes(dashboard_export),
+            file_name=f"dashboard_{start_date}_{end_date}.csv",
+            mime="text/csv",
+            key="download_dashboard_csv",
+        )
+    if not stok_menipis.empty and role == "Admin":
         st.warning(
             "Stok menipis: "
             + ", ".join(
@@ -2013,16 +2248,18 @@ def main():
             )
             + ". Segera lakukan pengisian ulang stok."
         )
-        if role == "Admin":
-            if st.button("Lanjut ke Pengisian Ulang Stok", type="primary"):
-                st.session_state["pending_page"] = "Pengisian Ulang Stok"
-                st.query_params["page"] = "Pengisian Ulang Stok"
-                st.rerun()
+        if st.button("Lanjut ke Pengisian Ulang Stok", type="primary"):
+            st.session_state["pending_page"] = "Pengisian Ulang Stok"
+            st.query_params["page"] = "Pengisian Ulang Stok"
+            st.rerun()
     chart_column, status_column = st.columns([1.65, 1])
     with chart_column:
         with st.container(border=True):
-            st.subheader("Ringkasan Penjualan Bulanan")
-            st.caption("Omzet berdasarkan seluruh transaksi yang tersimpan.")
+            st.subheader("Tren Omzet per Bulan")
+            st.caption(
+                f"Omzet untuk {start_date:%d/%m/%Y}–{end_date:%d/%m/%Y} "
+                "dan kategori dashboard yang dipilih."
+            )
             if sales_chart.empty:
                 st.info("Belum ada data penjualan untuk ditampilkan pada grafik.")
             else:
@@ -2041,6 +2278,20 @@ def main():
             st.caption("Status dihitung dari stok produk saat ini.")
             if stok_bbm.empty:
                 st.info("Belum ada data produk BBM.")
+            elif role == "Owner":
+                stock_col1, stock_col2, stock_col3 = st.columns(3)
+                stock_col1.metric(
+                    "Perlu restok (≤100 L)",
+                    int((stok_bbm["stock"] <= 100).sum()),
+                )
+                stock_col2.metric(
+                    "Stok habis",
+                    int((stok_bbm["stock"] <= 0).sum()),
+                )
+                stock_col3.metric(
+                    "Stok tersedia",
+                    int((stok_bbm["stock"] > 100).sum()),
+                )
             else:
                 stock_columns = st.columns(2)
                 for index, (_, produk) in enumerate(stok_bbm.iterrows()):
@@ -2066,45 +2317,32 @@ def main():
                             unsafe_allow_html=True,
                         )
 
-    product_top = run_query(
-        """
-        SELECT
-            products.name AS produk,
-            SUM(sales.quantity) AS total_liter,
-            SUM(sales.total) AS omzet
-        FROM sales
-        JOIN products ON products.id = sales.product_id
-        GROUP BY products.id, products.name
-        ORDER BY total_liter DESC, omzet DESC
-        LIMIT 5
-        """
-    )
-    recent_transactions = run_query(
-        """
-        SELECT
-            sales.sale_date AS tanggal,
-            products.name AS produk,
-            sales.quantity AS liter,
-            sales.total AS total
-        FROM sales
-        JOIN products ON products.id = sales.product_id
-        ORDER BY sales.id DESC
-        LIMIT 5
-        """
-    )
+    if role == "Admin":
+        recent_transactions = run_query(
+            """
+            SELECT
+                sales.sale_date AS tanggal,
+                products.name AS produk,
+                sales.quantity AS liter,
+                sales.total AS total
+            FROM sales
+            JOIN products ON products.id = sales.product_id
+            ORDER BY sales.id DESC
+            LIMIT 5
+            """
+        )
 
-    st.subheader("Produk paling laku & transaksi terbaru")
-    product_col, recent_col = st.columns([1.2, 1])
-    with product_col:
+    if role == "Owner":
+        st.subheader("Produk terlaris pada periode")
         with st.container(border=True):
-            st.markdown("#### Produk paling laku")
             if product_top.empty:
-                st.info("Belum ada data produk yang terjual.")
+                st.info("Belum ada penjualan pada periode dan kategori ini.")
             else:
                 st.dataframe(
                     product_top.rename(
                         columns={
                             "produk": "Produk",
+                            "kategori": "Kategori",
                             "total_liter": "Liter terjual",
                             "omzet": "Omzet",
                         }
@@ -2116,78 +2354,97 @@ def main():
                         "Liter terjual": st.column_config.NumberColumn("Liter terjual", format="%d"),
                     },
                 )
-    with recent_col:
-        with st.container(border=True):
-            st.markdown("#### Transaksi terakhir")
-            if recent_transactions.empty:
-                st.info("Belum ada transaksi terbaru.")
-            else:
+    else:
+        st.subheader("Produk paling laku & transaksi terbaru")
+        product_col, recent_col = st.columns([1.2, 1])
+        with product_col:
+            with st.container(border=True):
+                st.markdown("#### Produk paling laku")
+                if product_top.empty:
+                    st.info("Belum ada data produk yang terjual.")
+                else:
+                    st.dataframe(
+                        product_top.rename(
+                            columns={
+                                "produk": "Produk",
+                                "kategori": "Kategori",
+                                "total_liter": "Liter terjual",
+                                "omzet": "Omzet",
+                            }
+                        ),
+                        hide_index=True,
+                        width="stretch",
+                        column_config={
+                            "Omzet": st.column_config.NumberColumn("Omzet", format="localized"),
+                            "Liter terjual": st.column_config.NumberColumn("Liter terjual", format="%d"),
+                        },
+                    )
+        with recent_col:
+            with st.container(border=True):
+                st.markdown("#### Transaksi terakhir")
+                if recent_transactions.empty:
+                    st.info("Belum ada transaksi terbaru.")
+                else:
+                    st.dataframe(
+                        recent_transactions.rename(
+                            columns={
+                                "tanggal": "Tanggal",
+                                "produk": "Produk",
+                                "liter": "Liter",
+                                "total": "Total",
+                            }
+                        ),
+                        hide_index=True,
+                        width="stretch",
+                        column_config={
+                            "Total": st.column_config.NumberColumn("Total", format="localized"),
+                            "Liter": st.column_config.NumberColumn("Liter", format="%d"),
+                        },
+                    )
+
+    if role == "Owner":
+        st.subheader("Komposisi Penjualan")
+        mix_column = st.container()
+    else:
+        st.subheader("Persediaan & Komposisi Penjualan")
+        inventory_column, mix_column = st.columns([1.55, 1])
+        with inventory_column:
+            with st.container(border=True):
+                st.markdown("#### Persediaan Produk")
+                inventory = df_products.copy()
+                inventory["status"] = inventory["stock"].apply(
+                    lambda stock: "Menipis" if stock <= 100 else "Tersedia"
+                )
+                inventory = inventory.rename(
+                    columns={
+                        "name": "Produk",
+                        "category": "Kategori",
+                        "catalog_price": "Harga jual (Rp)",
+                        "stock": "Stok (liter)",
+                        "cost_price": "Harga modal (Rp)",
+                        "status": "Status",
+                    }
+                )
                 st.dataframe(
-                    recent_transactions.rename(
-                        columns={
-                            "tanggal": "Tanggal",
-                            "produk": "Produk",
-                            "liter": "Liter",
-                            "total": "Total",
-                        }
-                    ),
+                    inventory,
                     hide_index=True,
                     width="stretch",
                     column_config={
-                        "Total": st.column_config.NumberColumn("Total", format="localized"),
-                        "Liter": st.column_config.NumberColumn("Liter", format="%d"),
+                        "Harga jual (Rp)": st.column_config.NumberColumn(
+                            "Harga jual (Rp)", format="localized"
+                        ),
+                        "Harga modal (Rp)": st.column_config.NumberColumn(
+                            "Harga modal (Rp)", format="localized"
+                        ),
+                        "Stok (liter)": st.column_config.NumberColumn(
+                            "Stok (liter)", format="%d"
+                        ),
                     },
                 )
-
-    st.subheader("Persediaan & Komposisi Penjualan")
-    inventory_column, mix_column = st.columns([1.55, 1])
-    with inventory_column:
-        with st.container(border=True):
-            st.markdown("#### Persediaan Produk")
-            inventory = df_products.copy()
-            inventory["status"] = inventory["stock"].apply(
-                lambda stock: "Menipis" if stock <= 100 else "Tersedia"
-            )
-            inventory = inventory.rename(
-                columns={
-                    "name": "Produk",
-                    "category": "Kategori",
-                    "catalog_price": "Harga jual (Rp)",
-                    "stock": "Stok (liter)",
-                    "cost_price": "Harga modal (Rp)",
-                    "status": "Status",
-                }
-            )
-            st.dataframe(
-                inventory,
-                hide_index=True,
-                width="stretch",
-                column_config={
-                    "Harga jual (Rp)": st.column_config.NumberColumn(
-                        "Harga jual (Rp)", format="localized"
-                    ),
-                    "Harga modal (Rp)": st.column_config.NumberColumn(
-                        "Harga modal (Rp)", format="localized"
-                    ),
-                    "Stok (liter)": st.column_config.NumberColumn(
-                        "Stok (liter)", format="%d"
-                    ),
-                },
-            )
 
     with mix_column:
         with st.container(border=True):
             st.markdown("#### Penjualan per Kategori")
-            sales_mix = run_query(
-                f"""
-                SELECT
-                    products.category AS kategori,
-                    COALESCE(SUM(sales.quantity), 0) AS unit_terjual
-                {JOIN_SQL}
-                GROUP BY products.category
-                ORDER BY unit_terjual DESC
-                """
-            )
             if sales_mix.empty or sales_mix["unit_terjual"].sum() == 0:
                 st.info("Belum ada penjualan untuk ditampilkan.")
             else:
@@ -2219,19 +2476,25 @@ def main():
                     },
                     width="stretch",
                 )
-            st.markdown("#### Aksi Cepat")
-            action_download, action_refresh = st.columns(2)
-            action_download.download_button(
-                "Unduh stok",
-                data=to_csv_bytes(inventory),
-                file_name="persediaan-produk.csv",
-                mime="text/csv",
-                width="stretch",
-                key="download_persediaan_dashboard",
-            )
-            if action_refresh.button(
-                "Muat ulang", width="stretch", key="refresh_dashboard"
-            ):
+            if role == "Admin":
+                st.markdown("#### Aksi Cepat")
+                action_download, action_refresh = st.columns(2)
+                action_download.download_button(
+                    "Unduh stok",
+                    data=to_csv_bytes(inventory),
+                    file_name="persediaan-produk.csv",
+                    mime="text/csv",
+                    width="stretch",
+                    key="download_persediaan_dashboard",
+                )
+                refresh_clicked = action_refresh.button(
+                    "Muat ulang", width="stretch", key="refresh_dashboard"
+                )
+            else:
+                refresh_clicked = st.button(
+                    "Muat ulang", key="refresh_dashboard"
+                )
+            if refresh_clicked:
                 st.rerun()
 
     if not stok_menipis.empty:

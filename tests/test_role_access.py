@@ -1,9 +1,13 @@
+import csv
+import io
+from datetime import date
 from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
 
 import database
+import streamlit
 from streamlit.testing.v1 import AppTest
 
 
@@ -54,15 +58,81 @@ class RoleAccessTests(unittest.TestCase):
         )
         self.assertNotIn("Pengisian Ulang Stok", pages)
 
-    def test_owner_has_read_only_history_and_reports(self):
+    def test_owner_only_accesses_dashboard_and_reports(self):
         app = self.render_as("operator")
         pages = set(app.radio[0].options)
-        self.assertIn("Riwayat Transaksi", pages)
-        self.assertIn("Riwayat Pembelian Stok", pages)
-        self.assertIn("Laporan Penjualan dan Keuntungan", pages)
-        self.assertNotIn("Transaksi Penjualan", pages)
-        self.assertNotIn("Pengisian Ulang Stok", pages)
+        self.assertEqual(
+            pages,
+            {"Dashboard", "Laporan Penjualan dan Keuntungan"},
+        )
         self.assertNotIn("Proses Transaksi", {button.label for button in app.button})
+        self.assertIn(
+            "Periode dashboard",
+            {widget.label for widget in app.date_input},
+        )
+        self.assertIn(
+            "Kategori dashboard",
+            {widget.label for widget in app.multiselect},
+        )
+        self.assertTrue(
+            {
+                "Omzet periode",
+                "Estimasi laba kotor",
+                "Volume terjual",
+                "Jumlah transaksi",
+                "Perlu restok (≤100 L)",
+                "Stok habis",
+                "Stok tersedia",
+            }.issubset({metric.label for metric in app.metric})
+        )
+        self.assertIn(
+            "Unduh data dashboard (CSV)",
+            {button.label for button in app.get("download_button")},
+        )
+        self.assertNotIn(
+            "Unduh stok",
+            {button.label for button in app.get("download_button")},
+        )
+        table_columns = [set(table.value.columns) for table in app.dataframe]
+        self.assertFalse(
+            any(
+                {"Tanggal", "Harga modal (Rp)", "Stok (liter)"} & columns
+                for columns in table_columns
+            )
+        )
+
+        period_filter = next(
+            widget for widget in app.date_input
+            if widget.label == "Periode dashboard"
+        )
+        period_filter.set_value((date(2026, 8, 3), date(2026, 8, 3)))
+        category_filter = next(
+            widget for widget in app.multiselect
+            if widget.label == "Kategori dashboard"
+        )
+        category_filter.set_value(["Bahan Bakar Premium"])
+        app.run(timeout=30)
+        self.assertFalse(app.exception, [str(error) for error in app.exception])
+        omzet_metric = next(
+            metric for metric in app.metric if metric.label == "Omzet periode"
+        )
+        self.assertEqual(omzet_metric.value, "Rp48.000")
+        product_table = app.dataframe[0].value
+        self.assertEqual(product_table.iloc[0]["Produk"], "Pertamax")
+        self.assertEqual(product_table.iloc[0]["Omzet"], 48000)
+
+        app.radio[0].set_value("Laporan Penjualan dan Keuntungan")
+        app.run(timeout=30)
+        self.assertFalse(app.exception, [str(error) for error in app.exception])
+        self.assertTrue(
+            any(metric.label == "Omzet" for metric in app.metric)
+        )
+        self.assertTrue(
+            any(
+                button.label == "Unduh CSV"
+                for button in app.get("download_button")
+            )
+        )
 
     def test_petugas_cannot_reset_histories_or_download_purchase_history(self):
         app = self.render_as("petugas")
@@ -92,6 +162,30 @@ class RoleAccessTests(unittest.TestCase):
         self.assertIn("Pengisian Ulang Stok", pages)
         self.assertIn("Kelola Produk", pages)
         self.assertIn("Kelola Akun", pages)
+        self.assertIn(
+            "Periode dashboard",
+            {widget.label for widget in app.date_input},
+        )
+        self.assertIn(
+            "Unduh data dashboard (CSV)",
+            {button.label for button in app.get("download_button")},
+        )
+        admin_period_filter = next(
+            widget for widget in app.date_input
+            if widget.label == "Periode dashboard"
+        )
+        admin_period_filter.set_value((date(2026, 8, 3), date(2026, 8, 3)))
+        admin_category_filter = next(
+            widget for widget in app.multiselect
+            if widget.label == "Kategori dashboard"
+        )
+        admin_category_filter.set_value(["Bahan Bakar Premium"])
+        app.run(timeout=30)
+        self.assertFalse(app.exception, [str(error) for error in app.exception])
+        admin_omzet_metric = next(
+            metric for metric in app.metric if metric.label == "Omzet periode"
+        )
+        self.assertEqual(admin_omzet_metric.value, "Rp48.000")
 
         app.radio[0].set_value("Transaksi Penjualan")
         app.run(timeout=30)
@@ -115,6 +209,67 @@ class RoleAccessTests(unittest.TestCase):
         self.assertTrue(
             any(field.label == "Kata sandi awal" for field in app.text_input)
         )
+
+    def test_dashboard_csv_includes_filtered_sections_for_admin_and_owner(self):
+        for username in ("admin", "operator"):
+            with self.subTest(role=username), patch(
+                "streamlit.download_button", wraps=streamlit.download_button
+            ) as download_button:
+                app = self.render_as(username)
+                period_filter = next(
+                    widget for widget in app.date_input
+                    if widget.label == "Periode dashboard"
+                )
+                period_filter.set_value((date(2026, 8, 3), date(2026, 8, 3)))
+                category_filter = next(
+                    widget for widget in app.multiselect
+                    if widget.label == "Kategori dashboard"
+                )
+                category_filter.set_value(["Bahan Bakar Premium"])
+                app.run(timeout=30)
+                self.assertFalse(
+                    app.exception, [str(error) for error in app.exception]
+                )
+
+                export_call = next(
+                    call
+                    for call in reversed(download_button.call_args_list)
+                    if call.args[0] == "Unduh data dashboard (CSV)"
+                )
+                rows = list(
+                    csv.DictReader(
+                        io.StringIO(
+                            export_call.kwargs["data"].decode("utf-8-sig")
+                        ),
+                        delimiter=";",
+                    )
+                )
+                sections = {row["Bagian"] for row in rows}
+                self.assertTrue(
+                    {
+                        "KPI",
+                        "Tren bulanan",
+                        "Peringkat produk",
+                        "Komposisi kategori",
+                        "Status stok saat ini",
+                    }.issubset(sections)
+                )
+                omzet_row = next(
+                    row
+                    for row in rows
+                    if row["Bagian"] == "KPI" and row["Metrik"] == "Omzet"
+                )
+                self.assertEqual(float(omzet_row["Nilai"]), 48000)
+                product_row = next(
+                    row
+                    for row in rows
+                    if row["Bagian"] == "Peringkat produk"
+                    and row["Nama"] == "Pertamax"
+                    and row["Metrik"] == "Omzet"
+                )
+                self.assertEqual(float(product_row["Nilai"]), 48000)
+                if username == "admin":
+                    self.assertIn("Kinerja hari ini", sections)
 
     def test_password_change_invalidates_existing_session(self):
         app = self.render_as("petugas")
