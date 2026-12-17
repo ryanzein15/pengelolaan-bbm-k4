@@ -1,5 +1,6 @@
 import csv
 import io
+from contextlib import closing
 from datetime import date
 from unittest.mock import patch
 import tempfile
@@ -49,6 +50,7 @@ class RoleAccessTests(unittest.TestCase):
                 "Dashboard",
                 "Data Stok BBM",
                 "Transaksi Penjualan",
+                "Riwayat Transaksi",
                 "Riwayat Pembelian Stok",
             },
         )
@@ -162,6 +164,8 @@ class RoleAccessTests(unittest.TestCase):
         self.assertIn("Pengisian Ulang Stok", pages)
         self.assertIn("Kelola Produk", pages)
         self.assertIn("Kelola Akun", pages)
+        self.assertIn("Riwayat Transaksi", pages)
+        self.assertIn("Permohonan Pembatalan", pages)
         self.assertIn(
             "Periode dashboard",
             {widget.label for widget in app.date_input},
@@ -270,6 +274,147 @@ class RoleAccessTests(unittest.TestCase):
                 self.assertEqual(float(product_row["Nilai"]), 48000)
                 if username == "admin":
                     self.assertIn("Kinerja hari ini", sections)
+
+    def test_petugas_request_and_admin_approval_preserve_audit_and_stock(self):
+        petugas_app = self.render_as("petugas", "Riwayat Transaksi")
+        cancellation_reason = petugas_app.text_area[0]
+        cancellation_reason.set_value("Jumlah liter pada transaksi keliru")
+        request_button = next(
+            button
+            for button in petugas_app.get("form_submit_button")
+            if button.label == "Ajukan pembatalan"
+        )
+        request_button.click().run(timeout=30)
+        self.assertFalse(
+            petugas_app.exception,
+            [str(error) for error in petugas_app.exception],
+        )
+        with closing(database.get_connection()) as connection:
+            request = connection.execute(
+                """
+                SELECT id, sale_id, requested_by
+                FROM sale_cancellation_requests
+                WHERE status = 'pending'
+                """
+            ).fetchone()
+            initial_stock = connection.execute(
+                "SELECT stock FROM products WHERE id = "
+                "(SELECT product_id FROM sales WHERE id = ?)",
+                (request[1],),
+            ).fetchone()[0]
+
+        self.assertEqual(request[2], "petugas")
+        admin_app = self.render_as("admin", "Permohonan Pembatalan")
+        approve_button = next(
+            button
+            for button in admin_app.get("form_submit_button")
+            if button.label == "Setujui"
+        )
+        approve_button.click().run(timeout=30)
+        self.assertFalse(
+            admin_app.exception,
+            [str(error) for error in admin_app.exception],
+        )
+        with closing(database.get_connection()) as connection:
+            sale = connection.execute(
+                """
+                SELECT sales.status, sales.quantity, products.stock,
+                       sales.sale_date, products.category
+                FROM sales JOIN products ON products.id = sales.product_id
+                WHERE sales.id = ?
+                """,
+                (request[1],),
+            ).fetchone()
+            audit = connection.execute(
+                """
+                SELECT requested_by, decided_by, reason, status
+                FROM sale_cancellation_requests WHERE id = ?
+                """,
+                (request[0],),
+            ).fetchone()
+        self.assertEqual(sale[0], "cancelled")
+        self.assertEqual(sale[2], initial_stock + sale[1])
+        self.assertEqual(
+            audit,
+            (
+                "petugas",
+                "admin",
+                "Jumlah liter pada transaksi keliru",
+                "approved",
+            ),
+        )
+        dashboard_app = self.render_as("admin")
+        cancelled_day = date.fromisoformat(sale[3])
+        dashboard_period = next(
+            widget for widget in dashboard_app.date_input
+            if widget.label == "Periode dashboard"
+        )
+        dashboard_period.set_value((cancelled_day, cancelled_day))
+        dashboard_categories = next(
+            widget for widget in dashboard_app.multiselect
+            if widget.label == "Kategori dashboard"
+        )
+        dashboard_categories.set_value([sale[4]])
+        dashboard_app.run(timeout=30)
+        self.assertFalse(
+            dashboard_app.exception,
+            [str(error) for error in dashboard_app.exception],
+        )
+        cancelled_day_revenue = next(
+            metric for metric in dashboard_app.metric
+            if metric.label == "Omzet periode"
+        )
+        self.assertEqual(cancelled_day_revenue.value, "Rp0")
+
+        with closing(database.get_connection()) as connection:
+            another_sale_id = connection.execute(
+                "SELECT id FROM sales WHERE status = 'active' AND id != ? LIMIT 1",
+                (request[1],),
+            ).fetchone()[0]
+        self.assertEqual(
+            database.create_sale_cancellation_request(
+                another_sale_id, "admin", "Admin tidak dapat mengajukan"
+            ),
+            "forbidden",
+        )
+        admin_history = self.render_as("admin", "Riwayat Transaksi")
+        self.assertNotIn(
+            "Ajukan pembatalan",
+            {button.label for button in admin_history.get("form_submit_button")},
+        )
+        with closing(database.get_connection()) as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO sale_cancellation_requests
+                    (sale_id, requested_by, reason)
+                VALUES (?, 'admin', 'Permohonan Admin yang diuji')
+                """,
+                (another_sale_id,),
+            )
+            own_request_id = cursor.lastrowid
+            connection.commit()
+        own_admin_app = self.render_as("admin", "Permohonan Pembatalan")
+        self.assertIn(
+            "tidak dapat memutuskan permohonan sendiri",
+            " ".join(
+                element.value
+                for element in own_admin_app.warning
+                if isinstance(element.value, str)
+            ).lower(),
+        )
+        self.assertTrue(
+            all(
+                button.disabled
+                for button in own_admin_app.get("form_submit_button")
+                if button.label in {"Setujui", "Tolak"}
+            )
+        )
+        self.assertEqual(
+            database.decide_sale_cancellation_request(
+                own_request_id, "admin", "approved"
+            ),
+            "self_decision_forbidden",
+        )
 
     def test_password_change_invalidates_existing_session(self):
         app = self.render_as("petugas")

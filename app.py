@@ -11,6 +11,8 @@ from database import (
     ACCOUNT_ROLES,
     create_account,
     create_initial_admin,
+    create_sale_cancellation_request,
+    decide_sale_cancellation_request,
     get_connection,
     get_account,
     has_admin_account,
@@ -29,6 +31,8 @@ ROLE_PAGES = {
         "Dashboard",
         "Data Stok BBM",
         "Transaksi Penjualan",
+        "Riwayat Transaksi",
+        "Permohonan Pembatalan",
         "Pengisian Ulang Stok",
         "Laporan Penjualan dan Keuntungan",
         "Kelola Produk",
@@ -38,6 +42,7 @@ ROLE_PAGES = {
         "Dashboard",
         "Data Stok BBM",
         "Transaksi Penjualan",
+        "Riwayat Transaksi",
         "Riwayat Pembelian Stok",
     ],
     "Owner": [
@@ -122,8 +127,14 @@ def get_categories():
 def get_date_bounds():
     """Ambil tanggal transaksi paling awal dan paling akhir."""
     result = run_query(
-        "SELECT MIN(sale_date) AS first_date, MAX(sale_date) AS last_date FROM sales"
+        """
+        SELECT MIN(sale_date) AS first_date, MAX(sale_date) AS last_date
+        FROM sales
+        WHERE status = 'active'
+        """
     )
+    if pd.isna(result.iloc[0]["first_date"]):
+        return date.today(), date.today()
     return (
         date.fromisoformat(result.iloc[0]["first_date"]),
         date.fromisoformat(result.iloc[0]["last_date"]),
@@ -132,7 +143,9 @@ def get_date_bounds():
 
 def get_total_units_sold():
     """Hitung total keseluruhan unit/liter yang sudah terjual."""
-    result = run_query("SELECT COALESCE(SUM(quantity), 0) AS total FROM sales")
+    result = run_query(
+        "SELECT COALESCE(SUM(quantity), 0) AS total FROM sales WHERE status = 'active'"
+    )
     return result.iloc[0]["total"]
 
 
@@ -149,7 +162,7 @@ def build_filter(start_date, end_date, categories):
     """Susun bagian WHERE dan nilai parameternya dari pilihan filter."""
     placeholders = ", ".join("?" for _ in categories)
     where_sql = (
-        "WHERE sales.sale_date BETWEEN ? AND ? "
+        "WHERE sales.status = 'active' AND sales.sale_date BETWEEN ? AND ? "
         f"AND products.category IN ({placeholders})"
     )
     params = [start_date.isoformat(), end_date.isoformat(), *categories]
@@ -990,9 +1003,9 @@ def main():
                             INSERT INTO sales
                                 (
                                     sale_date, product_id, unit_price, unit_cost,
-                                    quantity, total
+                                    quantity, total, created_by
                                 )
-                            VALUES (?, ?, ?, ?, ?, ?)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 tanggal_transaksi.isoformat(),
@@ -1005,6 +1018,7 @@ def main():
                                 ),
                                 jumlah_beli,
                                 harga_transaksi * jumlah_beli,
+                                st.session_state["username_login"],
                             ),
                         )
                         connection.commit()
@@ -1057,7 +1071,7 @@ def main():
                 COALESCE(SUM(quantity), 0) AS liter_hari_ini,
                 COUNT(*) AS transaksi_hari_ini
             FROM sales
-            WHERE sale_date = ?
+            WHERE status = 'active' AND sale_date = ?
             """,
             (date.today().isoformat(),),
         ).iloc[0]
@@ -1086,6 +1100,7 @@ def main():
             SELECT sales.sale_date AS tanggal, products.name AS produk,
                    sales.quantity AS jumlah_liter
             FROM sales JOIN products ON products.id = sales.product_id
+            WHERE sales.status = 'active'
             ORDER BY sales.id DESC LIMIT 10
             """
         )
@@ -1105,6 +1120,9 @@ def main():
 
     if active_page != "Dashboard":
         st.title(active_page)
+        cancellation_notice = st.session_state.pop("cancellation_notice", None)
+        if cancellation_notice:
+            st.success(cancellation_notice)
         if active_page == "Data Stok BBM":
             stock_table = df_products.copy()
             if role == "Petugas":
@@ -1469,8 +1487,11 @@ def main():
                         connection.execute(
                             """
                             INSERT INTO sales
-                                (sale_date, product_id, unit_price, unit_cost, quantity, total)
-                            VALUES (?, ?, ?, ?, ?, ?)
+                                (
+                                    sale_date, product_id, unit_price, unit_cost,
+                                    quantity, total, created_by
+                                )
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 tanggal_transaksi.isoformat(),
@@ -1483,6 +1504,7 @@ def main():
                                 ),
                                 jumlah_beli,
                                 jumlah_beli * harga_transaksi,
+                                st.session_state["username_login"],
                             ),
                         )
                         connection.commit()
@@ -1504,6 +1526,7 @@ def main():
                     sales.total AS total
                 FROM sales
                 JOIN products ON products.id = sales.product_id
+                WHERE sales.status = 'active'
                 ORDER BY sales.id DESC
                 LIMIT 10
                 """
@@ -1532,27 +1555,256 @@ def main():
             transaction_history = run_query(
                 """
                 SELECT
+                    sales.id AS nomor,
                     sales.sale_date AS tanggal,
                     products.name AS produk,
                     sales.quantity AS jumlah_liter,
-                    sales.total AS total
+                    sales.total AS total,
+                    COALESCE(sales.created_by, 'Data lama/tidak tercatat') AS pembuat,
+                    CASE
+                        WHEN sales.status = 'cancelled' THEN 'Dibatalkan'
+                        WHEN latest_request.status = 'pending' THEN 'Menunggu persetujuan'
+                        WHEN latest_request.status = 'rejected' THEN 'Ditolak'
+                        ELSE 'Aktif'
+                    END AS status,
+                    latest_request.requested_by AS diajukan_oleh,
+                    latest_request.reason AS alasan_pembatalan,
+                    latest_request.decided_by AS diputuskan_oleh,
+                    latest_request.decision_reason AS alasan_keputusan
                 FROM sales
                 JOIN products ON products.id = sales.product_id
+                LEFT JOIN (
+                    SELECT cancellation_requests.*
+                    FROM sale_cancellation_requests AS cancellation_requests
+                    JOIN (
+                        SELECT sale_id, MAX(id) AS latest_id
+                        FROM sale_cancellation_requests
+                        GROUP BY sale_id
+                    ) AS latest
+                        ON latest.latest_id = cancellation_requests.id
+                ) AS latest_request
+                    ON latest_request.sale_id = sales.id
                 ORDER BY sales.id DESC
                 """
             )
-            st.dataframe(
-                transaction_history.rename(
-                    columns={
-                        "tanggal": "Tanggal",
-                        "produk": "Produk",
-                        "jumlah_liter": "Jumlah liter",
-                        "total": "Total",
+            if transaction_history.empty:
+                st.info("Belum ada transaksi penjualan yang tercatat.")
+            else:
+                st.dataframe(
+                    transaction_history.rename(
+                        columns={
+                            "nomor": "No. Transaksi",
+                            "tanggal": "Tanggal",
+                            "produk": "Produk",
+                            "jumlah_liter": "Jumlah liter",
+                            "total": "Total",
+                            "pembuat": "Dibuat oleh",
+                            "status": "Status",
+                            "diajukan_oleh": "Diajukan oleh",
+                            "alasan_pembatalan": "Alasan pengajuan",
+                            "diputuskan_oleh": "Diputuskan oleh",
+                            "alasan_keputusan": "Alasan keputusan",
+                        }
+                    ),
+                    hide_index=True,
+                    width="stretch",
+                )
+
+            if role == "Petugas":
+                st.subheader("Ajukan pembatalan")
+                eligible_sales = run_query(
+                    """
+                    SELECT sales.id, sales.sale_date, products.name AS product_name,
+                           sales.quantity, sales.total
+                    FROM sales
+                    JOIN products ON products.id = sales.product_id
+                    WHERE sales.status = 'active'
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM sale_cancellation_requests
+                            WHERE sale_id = sales.id AND status = 'pending'
+                        )
+                    ORDER BY sales.id DESC
+                    """
+                )
+                if eligible_sales.empty:
+                    st.info("Tidak ada transaksi aktif yang dapat diajukan.")
+                else:
+                    sale_labels = {
+                        int(sale["id"]): (
+                            f"#{int(sale['id'])} · {sale['sale_date']} · "
+                            f"{sale['product_name']} · {int(sale['quantity'])} L · "
+                            f"{format_rupiah(sale['total'])}"
+                        )
+                        for _, sale in eligible_sales.iterrows()
                     }
-                ),
-                hide_index=True,
-                width="stretch",
+                    with st.form("submit_cancellation_request"):
+                        selected_sale_id = st.selectbox(
+                            "Pilih transaksi",
+                            options=list(sale_labels),
+                            format_func=lambda sale_id: sale_labels[sale_id],
+                        )
+                        cancellation_reason = st.text_area(
+                            "Alasan pembatalan",
+                            max_chars=500,
+                        )
+                        request_submitted = st.form_submit_button(
+                            "Ajukan pembatalan",
+                            type="primary",
+                        )
+                    if request_submitted:
+                        result = create_sale_cancellation_request(
+                            selected_sale_id,
+                            st.session_state["username_login"],
+                            cancellation_reason,
+                        )
+                        if result == "created":
+                            st.session_state["cancellation_notice"] = (
+                                "Permohonan pembatalan berhasil diajukan dan menunggu "
+                                "keputusan Admin."
+                            )
+                            st.rerun()
+                        request_errors = {
+                            "invalid_reason": "Alasan pembatalan wajib diisi.",
+                            "forbidden": "Hanya Petugas yang dapat mengajukan pembatalan.",
+                            "not_found": "Transaksi tidak ditemukan.",
+                            "already_cancelled": "Transaksi sudah dibatalkan.",
+                            "pending_exists": "Transaksi sudah memiliki permohonan yang menunggu.",
+                        }
+                        st.error(
+                            request_errors.get(
+                                result, "Permohonan pembatalan gagal diproses."
+                            )
+                        )
+        elif active_page == "Permohonan Pembatalan" and role == "Admin":
+            st.subheader("Tinjau permohonan pembatalan")
+            pending_cancellations = run_query(
+                """
+                SELECT
+                    requests.id AS request_id,
+                    sales.id AS sale_id,
+                    sales.sale_date,
+                    products.name AS product_name,
+                    sales.quantity,
+                    sales.total,
+                    requests.requested_by,
+                    requests.reason,
+                    requests.requested_at
+                FROM sale_cancellation_requests AS requests
+                JOIN sales ON sales.id = requests.sale_id
+                JOIN products ON products.id = sales.product_id
+                WHERE requests.status = 'pending'
+                ORDER BY requests.requested_at, requests.id
+                """
             )
+            if pending_cancellations.empty:
+                st.info("Tidak ada permohonan pembatalan yang menunggu.")
+            else:
+                for _, request in pending_cancellations.iterrows():
+                    request_id = int(request["request_id"])
+                    requester = str(request["requested_by"])
+                    is_own_request = requester == st.session_state["username_login"]
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**Transaksi #{int(request['sale_id'])} — "
+                            f"{request['product_name']}**"
+                        )
+                        st.write(
+                            f"Tanggal: {request['sale_date']} · "
+                            f"{int(request['quantity'])} liter · "
+                            f"{format_rupiah(request['total'])}"
+                        )
+                        st.write(
+                            f"Pengaju: {requester} · "
+                            f"Waktu: {request['requested_at']}"
+                        )
+                        st.write(f"Alasan pengajuan: {request['reason']}")
+                        if is_own_request:
+                            st.warning(
+                                "Anda mengajukan permohonan ini dan tidak dapat "
+                                "memutuskan permohonan sendiri."
+                            )
+                        with st.form(f"decide_cancellation_{request_id}"):
+                            rejection_reason = st.text_area(
+                                "Alasan penolakan (wajib jika ditolak)",
+                                key=f"cancellation_rejection_{request_id}",
+                                max_chars=500,
+                            )
+                            approve_clicked = st.form_submit_button(
+                                "Setujui",
+                                type="primary",
+                                disabled=is_own_request,
+                            )
+                            reject_clicked = st.form_submit_button(
+                                "Tolak",
+                                disabled=is_own_request,
+                            )
+                        if approve_clicked or reject_clicked:
+                            decision = (
+                                "approved" if approve_clicked else "rejected"
+                            )
+                            result = decide_sale_cancellation_request(
+                                request_id,
+                                st.session_state["username_login"],
+                                decision,
+                                rejection_reason,
+                            )
+                            decision_messages = {
+                                "approved": (
+                                    "Permohonan disetujui. Transaksi ditandai batal "
+                                    "dan stok telah dikembalikan."
+                                ),
+                                "rejected": "Permohonan ditolak.",
+                            }
+                            if result in decision_messages:
+                                st.session_state["cancellation_notice"] = (
+                                    decision_messages[result]
+                                )
+                                st.rerun()
+                            decision_errors = {
+                                "forbidden": "Hanya Admin yang dapat memutuskan permohonan.",
+                                "not_found": "Permohonan tidak ditemukan.",
+                                "self_decision_forbidden": (
+                                    "Admin tidak dapat memutuskan permohonan yang "
+                                    "diajukan sendiri."
+                                ),
+                                "already_decided": "Permohonan ini sudah diputuskan.",
+                                "already_cancelled": "Transaksi sudah tidak aktif.",
+                                "invalid_decision_reason": (
+                                    "Alasan penolakan wajib diisi."
+                                ),
+                            }
+                            st.error(
+                                decision_errors.get(
+                                    result, "Keputusan gagal diproses."
+                                )
+                            )
+
+            st.subheader("Riwayat permohonan")
+            cancellation_audit = run_query(
+                """
+                SELECT
+                    requests.id AS nomor,
+                    requests.sale_id AS transaksi,
+                    requests.requested_by AS pengaju,
+                    requests.reason AS alasan_pengajuan,
+                    requests.requested_at AS waktu_pengajuan,
+                    CASE requests.status
+                        WHEN 'pending' THEN 'Menunggu'
+                        WHEN 'approved' THEN 'Disetujui'
+                        ELSE 'Ditolak'
+                    END AS status,
+                    requests.decided_by AS diputuskan_oleh,
+                    requests.decided_at AS waktu_keputusan,
+                    requests.decision_reason AS alasan_keputusan
+                FROM sale_cancellation_requests AS requests
+                ORDER BY requests.id DESC
+                """
+            )
+            if cancellation_audit.empty:
+                st.info("Belum ada permohonan pembatalan.")
+            else:
+                st.dataframe(cancellation_audit, hide_index=True, width="stretch")
         elif active_page == "Riwayat Pembelian Stok":
             st.subheader("Riwayat pembelian stok")
             purchase_history = get_stock_purchase_history(limit=None)
@@ -2031,7 +2283,7 @@ def main():
                     COALESCE(SUM(sales.quantity), 0) AS liter_hari_ini,
                     COUNT(*) AS transaksi_hari_ini
                 FROM sales
-                WHERE sales.sale_date = ?
+                WHERE sales.status = 'active' AND sales.sale_date = ?
                 """,
                 (today.isoformat(),),
             )
@@ -2327,6 +2579,7 @@ def main():
                 sales.total AS total
             FROM sales
             JOIN products ON products.id = sales.product_id
+            WHERE sales.status = 'active'
             ORDER BY sales.id DESC
             LIMIT 5
             """

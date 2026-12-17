@@ -14,6 +14,7 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
 - Dashboard Owner dan Admin dengan filter periode/kategori, perbandingan setara, ringkasan stok, serta ekspor KPI, tren, dan peringkat CSV
 - Data stok BBM
 - Transaksi penjualan
+- Pengajuan pembatalan transaksi dengan persetujuan Admin dan jejak audit
 - Pengisian ulang stok
 - Laporan penjualan dan keuntungan
 - Filter produk dan kategori
@@ -29,6 +30,8 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
 |---|---:|---:|---:|
 | Dashboard dan melihat stok BBM | Ya | Ya | Ya |
 | Transaksi penjualan | Ya | Ya | Tidak |
+| Mengajukan pembatalan transaksi | Tidak | Ya | Tidak |
+| Menyetujui/menolak permohonan pembatalan | Ya | Tidak | Tidak |
 | Pengisian ulang stok | Ya | Tidak | Tidak |
 | Melihat detail transaksi pada laporan | Ya | Tidak | Ya |
 | Melihat riwayat pembelian stok | Ya | Ya | Tidak |
@@ -36,6 +39,13 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
 | Melihat laporan penjualan dan estimasi keuntungan | Ya | Tidak | Ya |
 | Mengunduh laporan | Ya | Tidak | Ya |
 | Mengelola akun dan role | Ya | Tidak | Tidak |
+
+Petugas mengajukan pembatalan dengan alasan; permohonan tercatat bersama pembuat
+transaksi, pengaju, serta waktu pengajuan. Admin meninjau dan menyetujui atau
+menolak permohonan; penolakan wajib disertai alasan. Sistem juga mencegah Admin
+memutuskan permohonan yang diajukannya sendiri. Stok hanya dikembalikan setelah
+disetujui. Transaksi batal tidak dihapus dan tidak masuk perhitungan penjualan,
+tetapi tetap dapat ditelusuri di riwayat dan audit.
 
 ## Teknologi
 

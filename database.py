@@ -393,8 +393,29 @@ def initialize_database():
                 unit_cost INTEGER,
                 quantity INTEGER NOT NULL CHECK (quantity > 0),
                 total INTEGER NOT NULL CHECK (total = unit_price * quantity),
+                created_by TEXT,
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'cancelled')),
                 FOREIGN KEY (product_id) REFERENCES products(id)
             );
+
+            CREATE TABLE IF NOT EXISTS sale_cancellation_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sale_id INTEGER NOT NULL,
+                requested_by TEXT NOT NULL,
+                reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+                requested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'approved', 'rejected')),
+                decided_by TEXT,
+                decision_reason TEXT,
+                decided_at TEXT,
+                FOREIGN KEY (sale_id) REFERENCES sales(id)
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS one_pending_cancellation_per_sale
+                ON sale_cancellation_requests(sale_id)
+                WHERE status = 'pending';
 
             CREATE TABLE IF NOT EXISTS stock_purchases (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -417,6 +438,12 @@ def initialize_database():
         }
         if "unit_cost" not in sales_columns:
             connection.execute("ALTER TABLE sales ADD COLUMN unit_cost INTEGER")
+        if "created_by" not in sales_columns:
+            connection.execute("ALTER TABLE sales ADD COLUMN created_by TEXT")
+        if "status" not in sales_columns:
+            connection.execute(
+                "ALTER TABLE sales ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"
+            )
 
         connection.execute(
             "DELETE FROM sales WHERE product_id IN (SELECT id FROM products WHERE name = 'Nitrogen')"
@@ -523,6 +550,125 @@ def initialize_database():
             ],
         )
         connection.commit()
+
+
+def create_sale_cancellation_request(sale_id, requested_by, reason):
+    """Create a pending cancellation request from a Petugas account."""
+    reason = str(reason or "").strip()
+    if not reason:
+        return "invalid_reason"
+
+    with closing(get_connection()) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        account = connection.execute(
+            "SELECT role FROM accounts WHERE username = ?", (requested_by,)
+        ).fetchone()
+        if not account or account[0] != "Petugas":
+            return "forbidden"
+
+        sale = connection.execute(
+            "SELECT status FROM sales WHERE id = ?", (sale_id,)
+        ).fetchone()
+        if not sale:
+            return "not_found"
+        if sale[0] != "active":
+            return "already_cancelled"
+
+        pending_request = connection.execute(
+            """
+            SELECT 1 FROM sale_cancellation_requests
+            WHERE sale_id = ? AND status = 'pending'
+            """,
+            (sale_id,),
+        ).fetchone()
+        if pending_request:
+            return "pending_exists"
+
+        connection.execute(
+            """
+            INSERT INTO sale_cancellation_requests (sale_id, requested_by, reason)
+            VALUES (?, ?, ?)
+            """,
+            (sale_id, requested_by, reason),
+        )
+        connection.commit()
+    return "created"
+
+
+def decide_sale_cancellation_request(
+    request_id, decided_by, decision, decision_reason=""
+):
+    """Approve or reject a pending request, restoring stock only on approval."""
+    if decision not in ("approved", "rejected"):
+        return "invalid_decision"
+    decision_reason = str(decision_reason or "").strip()
+    if decision == "rejected" and not decision_reason:
+        return "invalid_decision_reason"
+
+    with closing(get_connection()) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        account = connection.execute(
+            "SELECT role FROM accounts WHERE username = ?", (decided_by,)
+        ).fetchone()
+        if not account or account[0] != "Admin":
+            return "forbidden"
+
+        request = connection.execute(
+            """
+            SELECT sale_id, requested_by, status
+            FROM sale_cancellation_requests
+            WHERE id = ?
+            """,
+            (request_id,),
+        ).fetchone()
+        if not request:
+            return "not_found"
+        sale_id, requested_by, request_status = request
+        if requested_by == decided_by:
+            return "self_decision_forbidden"
+        if request_status != "pending":
+            return "already_decided"
+
+        if decision == "approved":
+            sale = connection.execute(
+                "SELECT product_id, quantity, status FROM sales WHERE id = ?",
+                (sale_id,),
+            ).fetchone()
+            if not sale or sale[2] != "active":
+                return "already_cancelled"
+            product_id, quantity, _ = sale
+            cursor = connection.execute(
+                "UPDATE sales SET status = 'cancelled' "
+                "WHERE id = ? AND status = 'active'",
+                (sale_id,),
+            )
+            if cursor.rowcount != 1:
+                return "already_cancelled"
+            cursor = connection.execute(
+                "UPDATE products SET stock = stock + ? WHERE id = ?",
+                (quantity, product_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError(
+                    f"Cannot restore stock for cancellation request {request_id}"
+                )
+
+        connection.execute(
+            """
+            UPDATE sale_cancellation_requests
+            SET status = ?, decided_by = ?, decision_reason = ?,
+                decided_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'pending'
+            """,
+            (
+                decision,
+                decided_by,
+                decision_reason or None,
+                request_id,
+            ),
+        )
+        connection.commit()
+    return decision
 
 
 ALLOWED_USERNAMES = frozenset({"ryan", "wilis", "amel", "tasya"})
