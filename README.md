@@ -97,6 +97,18 @@ Untuk pengembangan lokal, secret dapat ditulis pada `.streamlit/secrets.toml`:
 INITIAL_ADMIN_SETUP_KEY = "ganti-dengan-kunci-acak-yang-panjang"
 ```
 
+Untuk memastikan aplikasi tidak kembali menampilkan layar setup jika database
+lokal/Streamlit Cloud terinisialisasi ulang, tambahkan kredensial bootstrap:
+
+```toml
+INITIAL_ADMIN_USERNAME = "adminne"
+INITIAL_ADMIN_PASSWORD = "kata-sandi-admin-minimal-8-karakter"
+```
+
+Bootstrap hanya dijalankan jika belum ada akun Admin. Setelah akun Admin
+terbuat, sekret bootstrap sebaiknya dihapus agar kata sandi tidak tersimpan
+sebagai konfigurasi deployment.
+
 Jangan commit file secrets atau membagikan kata sandinya.
 
 ## Struktur utama

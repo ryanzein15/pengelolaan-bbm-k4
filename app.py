@@ -74,6 +74,19 @@ def get_account_reset_key():
         return ""
 
 
+def get_bootstrap_admin_credentials():
+    """Ambil kredensial bootstrap tetap dari environment atau Streamlit secrets."""
+    username = os.environ.get("INITIAL_ADMIN_USERNAME", "").strip()
+    password = os.environ.get("INITIAL_ADMIN_PASSWORD", "").strip()
+    if not username or not password:
+        try:
+            username = str(st.secrets["INITIAL_ADMIN_USERNAME"]).strip()
+            password = str(st.secrets["INITIAL_ADMIN_PASSWORD"]).strip()
+        except (KeyError, FileNotFoundError):
+            return "", ""
+    return username, password
+
+
 def exit_login():
     """Kosongkan formulir masuk dan tampilkan konfirmasi keluar."""
     st.session_state.username_masuk = ""
@@ -422,6 +435,10 @@ def show_report(table, file_stem, start_date, end_date):
 def main():
     st.set_page_config(page_title="Nusa Energy", layout="wide")
     initialize_accounts()
+    if not has_admin_account():
+        bootstrap_username, bootstrap_password = get_bootstrap_admin_credentials()
+        if bootstrap_username and bootstrap_password:
+            create_initial_admin(bootstrap_username, bootstrap_password)
     st.session_state.setdefault("dashboard_masuk", False)
     st.session_state.setdefault("username_login", "")
     st.session_state.setdefault("role_login", "")
@@ -473,9 +490,10 @@ def main():
             )
             setup_key = get_initial_admin_setup_key()
             if not setup_key:
-                st.error(
-                    "Setup belum dikonfigurasi. Tambahkan "
-                    "`INITIAL_ADMIN_SETUP_KEY` ke Streamlit secrets, lalu muat ulang."
+                st.title("Nusa Energy")
+                st.info(
+                    "Akses Admin belum tersedia pada database saat ini. "
+                    "Tambahkan kredensial bootstrap atau pulihkan database."
                 )
                 return
 
