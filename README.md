@@ -56,6 +56,12 @@ tetapi tetap dapat ditelusuri di riwayat dan audit.
 
 ## Cara menjalankan
 
+Aplikasi yang telah dideploy:
+
+- https://pbbmk4.streamlit.app
+
+Untuk menjalankan secara lokal:
+
 1. Pastikan Python sudah terinstall.
 2. Buat virtual environment (opsional tetapi disarankan).
 3. Install dependency:
@@ -117,6 +123,14 @@ Jangan commit file secrets atau membagikan kata sandinya.
 - `database.py` = koneksi database, akun, role, dan hash kata sandi
 - `penjualan_bbm.db` = database SQLite
 - `requirements.txt` = dependency aplikasi
+
+## Pengujian
+
+Jalankan seluruh pengujian dengan:
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## Catatan
 

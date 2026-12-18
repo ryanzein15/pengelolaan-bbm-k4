@@ -166,6 +166,7 @@ class RoleAccessTests(unittest.TestCase):
         self.assertIn("Kelola Akun", pages)
         self.assertIn("Riwayat Transaksi", pages)
         self.assertIn("Permohonan Pembatalan", pages)
+        self.assertNotIn("Transaksi Penjualan", pages)
         self.assertIn(
             "Periode dashboard",
             {widget.label for widget in app.date_input},
@@ -190,14 +191,6 @@ class RoleAccessTests(unittest.TestCase):
             metric for metric in app.metric if metric.label == "Omzet periode"
         )
         self.assertEqual(admin_omzet_metric.value, "Rp48.000")
-
-        app.radio[0].set_value("Transaksi Penjualan")
-        app.run(timeout=30)
-        self.assertFalse(app.exception, [str(error) for error in app.exception])
-        self.assertNotIn(
-            "Reset riwayat penjualan",
-            {button.label for button in app.button},
-        )
 
         app.radio[0].set_value("Pengisian Ulang Stok")
         app.run(timeout=30)
