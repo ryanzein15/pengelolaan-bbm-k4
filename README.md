@@ -29,7 +29,7 @@ Aplikasi manajemen stok dan penjualan BBM berbasis Streamlit. Aplikasi ini memba
 | Fitur | Admin | Petugas | Owner |
 |---|---:|---:|---:|
 | Dashboard dan melihat stok BBM | Ya | Ya | Ya |
-| Transaksi penjualan | Ya | Ya | Tidak |
+| Transaksi penjualan | Tidak | Ya | Tidak |
 | Mengajukan pembatalan transaksi | Tidak | Ya | Tidak |
 | Menyetujui/menolak permohonan pembatalan | Ya | Tidak | Tidak |
 | Pengisian ulang stok | Ya | Tidak | Tidak |

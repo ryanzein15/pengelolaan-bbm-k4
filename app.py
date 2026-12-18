@@ -30,7 +30,6 @@ ROLE_PAGES = {
     "Admin": [
         "Dashboard",
         "Data Stok BBM",
-        "Transaksi Penjualan",
         "Riwayat Transaksi",
         "Permohonan Pembatalan",
         "Pengisian Ulang Stok",
@@ -919,135 +918,6 @@ def main():
 
         if active_page == "Dashboard" and role == "Admin":
             st.divider()
-            st.subheader("🛒 Input Transaksi Baru")
-            pilihan_produk = st.selectbox(
-                "Pilih Produk", df_products["name"].tolist()
-            )
-            produk_info = df_products[df_products["name"] == pilihan_produk].iloc[0]
-            stok_sekarang = int(produk_info["stock"])
-            harga_transaksi = int(produk_info["catalog_price"])
-            is_subsidized = produk_info["category"] == "Bahan Bakar Subsidi"
-            st.caption(f"Tanggal transaksi: {tanggal_transaksi:%d/%m/%Y}")
-            st.write(f"Harga Satuan: {format_rupiah(harga_transaksi)}")
-            st.write(f"Sisa Stok: {stok_sekarang} Liter")
-
-            if is_subsidized:
-                plat_nomor = st.text_input(
-                    "4 angka terakhir plat nomor",
-                    max_chars=4,
-                    key=f"plat_nomor_{pilihan_produk}",
-                    help="BBM bersubsidi mengikuti aturan ganjil/genap tanggal transaksi.",
-                )
-            else:
-                plat_nomor = ""
-
-            if stok_sekarang <= 200:
-                st.error(
-                    f"🚨 **PERINGATAN!** Stok {pilihan_produk} sisa "
-                    f"{stok_sekarang} liter. Segera Restock!"
-                )
-
-            if pd.isna(produk_info["cost_price"]):
-                st.warning("Harga modal produk ini belum diatur.")
-            else:
-                st.write(
-                    f"Harga Modal: {format_rupiah(int(produk_info['cost_price']))}"
-                )
-
-            quantity_key = f"jumlah_beli_{pilihan_produk}"
-            if st.session_state.pop(f"reset_{quantity_key}", False):
-                st.session_state[quantity_key] = 0
-            jumlah_beli = st.number_input(
-                "Jumlah Beli (Liter)",
-                min_value=0,
-                value=0,
-                step=1,
-                key=quantity_key,
-            )
-            total_transaksi = harga_transaksi * jumlah_beli
-            sisa_stok_setelah = stok_sekarang - jumlah_beli
-            st.markdown("#### Ringkasan transaksi")
-            st.write(f"Produk: {pilihan_produk}")
-            st.write(f"Harga satuan: {format_rupiah(harga_transaksi)}")
-            st.write(f"Jumlah beli: {jumlah_beli:,} liter")
-            st.write(f"Total: {format_rupiah(total_transaksi)}")
-            st.write(f"Sisa stok setelah transaksi: {max(sisa_stok_setelah, 0):,} liter")
-            if st.button("Proses Transaksi", disabled=jumlah_beli == 0):
-                if jumlah_beli <= 0:
-                    st.error("Jumlah beli harus lebih dari 0 liter.")
-                    st.stop()
-                if jumlah_beli > stok_sekarang:
-                    st.error(
-                        f"Jumlah beli melebihi stok yang tersedia "
-                        f"({stok_sekarang} liter). Kurangi jumlah pembelian."
-                    )
-                    st.stop()
-                if is_subsidized and not plate_matches_date(
-                    plat_nomor.strip(), tanggal_transaksi
-                ):
-                    if len(plat_nomor.strip()) != 4 or not plat_nomor.strip().isdecimal():
-                        st.error(
-                            "Masukkan tepat 4 angka terakhir plat nomor "
-                            "untuk membeli BBM bersubsidi."
-                        )
-                    else:
-                        aturan_hari = (
-                            "genap" if tanggal_transaksi.day % 2 == 0 else "ganjil"
-                        )
-                        st.error(
-                            f"Transaksi BBM bersubsidi tidak dapat dilakukan: "
-                            f"tanggal {tanggal_transaksi:%d/%m/%Y} adalah tanggal "
-                            f"{aturan_hari}, sedangkan plat nomor berakhiran "
-                            f"{int(plat_nomor.strip()[-1])}."
-                        )
-                    st.stop()
-
-                with closing(get_connection()) as connection:
-                    cursor = connection.execute(
-                        """
-                        UPDATE products
-                        SET stock = stock - ?
-                        WHERE name = ? AND stock >= ?
-                        """,
-                        (jumlah_beli, pilihan_produk, jumlah_beli),
-                    )
-                    if cursor.rowcount:
-                        product_id = connection.execute(
-                            "SELECT id FROM products WHERE name = ?",
-                            (pilihan_produk,),
-                        ).fetchone()[0]
-                        connection.execute(
-                            """
-                            INSERT INTO sales
-                                (
-                                    sale_date, product_id, unit_price, unit_cost,
-                                    quantity, total, created_by
-                                )
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                tanggal_transaksi.isoformat(),
-                                product_id,
-                                harga_transaksi,
-                                (
-                                    int(produk_info["cost_price"])
-                                    if not pd.isna(produk_info["cost_price"])
-                                    else None
-                                ),
-                                jumlah_beli,
-                                harga_transaksi * jumlah_beli,
-                                st.session_state["username_login"],
-                            ),
-                        )
-                        connection.commit()
-                    else:
-                        st.error("Stok tidak mencukupi!")
-                        st.stop()
-                st.session_state[f"reset_{quantity_key}"] = True
-                st.success("Transaksi berhasil!")
-                st.rerun()
-
-            st.divider()
             st.subheader("Filter Dashboard")
             today = date.today()
             period = st.date_input(
@@ -1412,6 +1282,11 @@ def main():
                 else:
                     st.info("Belum ada riwayat pembelian stok.")
         elif active_page == "Transaksi Penjualan":
+            if role != "Petugas":
+                st.error("Transaksi penjualan hanya dapat diproses oleh akun Petugas.")
+                st.session_state["active_page"] = "Dashboard"
+                st.query_params["page"] = "Dashboard"
+                st.rerun()
             st.subheader("Formulir Transaksi Penjualan")
             pilihan_produk = st.selectbox(
                 "Pilih Produk",
@@ -1465,6 +1340,9 @@ def main():
                 use_container_width=True,
                 disabled=jumlah_beli == 0,
             ):
+                if role != "Petugas":
+                    st.error("Transaksi penjualan hanya dapat diproses oleh akun Petugas.")
+                    st.stop()
                 if jumlah_beli <= 0:
                     st.error("Jumlah beli harus lebih dari 0 liter.")
                     st.stop()
